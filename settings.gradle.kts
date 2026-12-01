@@ -1,7 +1,7 @@
 pluginManagement {
     val localM2 = file("${rootDir}/.gradle_home/local-m2")
     repositories {
-        if (localM2.exists()) {
+        if (gradle.startParameter.isOffline && localM2.exists()) {
             maven {
                 url = localM2.toURI()
                 metadataSources {
@@ -21,7 +21,7 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     val localM2 = file("${rootDir}/.gradle_home/local-m2")
     repositories {
-        if (localM2.exists()) {
+        if (gradle.startParameter.isOffline && localM2.exists()) {
             maven {
                 url = localM2.toURI()
                 metadataSources {

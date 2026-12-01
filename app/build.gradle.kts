@@ -53,6 +53,10 @@ android {
         buildConfig = true
     }
 
+    androidResources {
+        noCompress += listOf("onnx", "task", "tflite")
+    }
+
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
@@ -65,6 +69,8 @@ android {
 }
 
 dependencies {
+    val cameraxVersion = "1.4.1"
+
     implementation(platform("androidx.compose:compose-bom:2026.09.00"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
@@ -82,10 +88,22 @@ dependencies {
     implementation("androidx.navigation:navigation-compose:2.10.2")
     implementation("androidx.datastore:datastore-preferences:1.3.0")
 
+    // Jetpack CameraX + Camera2Interop for low-latency pose analysis & lens intrinsic readout
+    implementation("androidx.camera:camera-core:$cameraxVersion")
+    implementation("androidx.camera:camera-camera2:$cameraxVersion")
+    implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
+    implementation("androidx.camera:camera-view:$cameraxVersion")
+
+    implementation("androidx.startup:startup-runtime:1.1.1")
+    implementation("androidx.lifecycle:lifecycle-process:2.11.0")
+
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
 
-    // On-device neural pose & marker-enhancer runtime (RTMPose / ViTPose / LSTM Augmenter + NNAPI)
+    // On-device MediaPipe Pose Landmarker (33 metric 3D world + normalized landmarks, GPU/CPU delegate)
+    implementation("com.google.mediapipe:tasks-vision:0.10.21")
+
+    // On-device ONNX Runtime 1.32 pose & marker-enhancer runtime (RTMPose / ViTPose + NNAPI / XNNPACK)
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
@@ -94,6 +112,9 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.hamcrest:hamcrest-core:1.3")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
+
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("junit:junit:4.13.2")
 }
 
 val ensureLocalDebugKeystore = tasks.register<Exec>("ensureLocalDebugKeystore") {
@@ -140,7 +161,7 @@ fun compareSemVer(a: String, b: String): Int {
 }
 
 val localM2Root = rootProject.file(".gradle_home/local-m2")
-if (localM2Root.exists()) {
+if (gradle.startParameter.isOffline && localM2Root.exists()) {
     configurations.configureEach {
         resolutionStrategy.eachDependency {
             val gPath = requested.group.replace('.', '/')
