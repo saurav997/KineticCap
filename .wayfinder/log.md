@@ -72,3 +72,35 @@
 - Files touched: `app/src/main/java/com/kineticcap/mocap/MainActivity.kt`, `ui/**`, `app/src/test/**`, `scripts/*`, `docs/TEST_AND_VALIDATION_REPORT.md`, `README.md`.
 
 **Next:** Commit atomic milestones and tag `v1.0.0-mvp` under `saurav997`.
+
+## 2026-12-02 00:10 — Handoff & Continuity Start
+
+**Agent:** Orchestrator
+**Type:** research
+**Summary:** Resumed as Lead Continuity Engineer, re-read the living spec and the seven Research Completeness Prompts, and recorded the gap between committed history and the dirty working tree.
+
+**Details:**
+- Cursor session `2003b51b-2ca5-439c-aa72-bde9da5d7adb` is not on this machine (`session_reader` returned no sessions). Continuity is from `.wayfinder/log.md`, git history, and the current tree.
+- Living spec `Android_OpenCap_Spec.md` is v2.0 and no longer contains the prompt text. All seven prompts still live in `Android_OpenCap_Spec (1).md` (reverse engineering, features, open-source alternatives, overall perfection, app architecture, roadmap, references). v2.0 already folded in Harrington HJC, FPPA, LSI, segmental CoM, IMU gravity alignment, and the Falisse 2025 enhancer as a cited target.
+- HEAD is `8720d23` (`feat(backend): add FastAPI DLT triangulation server...`, 2026-12-01). Five commits exist on `master`. No `v1.0.0-mvp` tag. `gh` active account and `git config user.name` are `saurav997` (email `saurav997@users.noreply.github.com`).
+- Uncommitted work on top of HEAD: about +2825/−922 across 33 tracked files, plus untracked `MediaPipePoseEngine.kt`, `CsvExporter.kt`, `app/src/androidTest/`, `docs/device_screens/`, and `scripts/audit_local_m2.ps1`. The camera path in the working tree is CameraX 1.4.1 plus Camera2Interop, which supersedes the committed Camera2-only controller.
+- Not done this turn: no code edits, no commit, no tag, no test re-run. Device USB validation remains unexecuted; the tester report says the sandbox could not bind `adb`.
+
+**Next:** Review the dirty tree, re-run unit tests, then make atomic commits. Hold the `v1.0.0-mvp` tag until a physical-device pass. Highest product gaps after that: trained marker augmenter (current 43-marker set is anthropometric), real OpenSim scale/IK, session video recording, and on-phone FPS/thermal evidence.
+
+## 2026-12-02 00:25 — Atomic commits of the CameraX and MediaPipe wave
+
+**Agent:** Orchestrator
+**Type:** feat
+**Summary:** Split the dirty tree into five commits after 19 JVM tests and 4 Python tests passed. Left scratch logs untracked.
+
+**Details:**
+- `d8936e9` chore(build): CameraX 1.4.1, MediaPipe tasks-vision 0.10.21, androidTest runner, offline-only local Maven.
+- `88a7890` feat(biomech): camera-frame gravity mapping and shoulder angles, with `BiomechanicsAndKinematicsTest`.
+- `89bfb1f` feat(backend): session MOT processing and CORS on the local server.
+- `092a8ca` feat(capture): CameraX studio, MediaPipe engine, ONNX letterbox, CSV export, instrumentation test.
+- `679df65` docs(validation): spec, reports, device screenshots, validation scripts.
+- Host evidence before the commits: `testDebugUnitTest` BUILD SUCCESSFUL (10 + 5 + 4 tests, 0 failures) and `python -m unittest discover -s backend/tests` (4 tests, OK).
+- Not committed: `build_log.txt`, `deps.txt`. No tag. No push. Tablet `SM_X406B` (`R5GL70YS0LX`) was attached and had not been exercised yet.
+
+**Next:** Run the `kineticcap-e2e` workflow: host tests, pipeline audit, then `connectedDebugAndroidTest` on the attached tablet. Fix only a proven failure. Hold `v1.0.0-mvp`.
