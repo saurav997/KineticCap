@@ -2,8 +2,8 @@
 Adapted OpenCap / Pose2Sim offline biomechanical processing pipeline for KineticCap.
 
 Provides:
-1. Confidence-weighted multi-view Direct Linear Transformation (DLT) via SVD (`triangulate_point_dlt`)
-2. Multi-phone temporal video synchronization via vertical keypoint velocity cross-correlation (`synchronize_streams`)
+1. Confidence-weighted multi-view Direct Linear Transformation (DLT) via SVD with cheirality & reprojection checks (`triangulate_point_dlt`)
+2. Multi-phone temporal video synchronization via vertical keypoint velocity cross-correlation across unequal stream lengths (`synchronize_streams`)
 3. Zero-lag 4th-order Butterworth trajectory smoothing (`butterworth_filtfilt`)
 4. OpenSim `.trc` & `.mot` generation + optional `Pose2Sim` / `opensim-cmd` subprocess execution
 """
@@ -15,9 +15,39 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
+
+
+MOT_COORDINATE_COLUMNS: List[str] = [
+    "time",
+    "pelvis_tilt",
+    "pelvis_list",
+    "pelvis_rotation",
+    "pelvis_tx",
+    "pelvis_ty",
+    "pelvis_tz",
+    "hip_flexion_r",
+    "hip_adduction_r",
+    "hip_rotation_r",
+    "knee_angle_r",
+    "ankle_angle_r",
+    "hip_flexion_l",
+    "hip_adduction_l",
+    "hip_rotation_l",
+    "knee_angle_l",
+    "ankle_angle_l",
+    "lumbar_extension",
+    "lumbar_bending",
+    "lumbar_rotation",
+    "arm_flex_r",
+    "arm_add_r",
+    "elbow_flex_r",
+    "arm_flex_l",
+    "arm_add_l",
+    "elbow_flex_l",
+]
 
 
 @dataclass
@@ -38,32 +68,25 @@ def triangulate_point_dlt(
     projection_matrices: Sequence[np.ndarray],
     keypoints_2d: Sequence[Tuple[float, float, float]],
     min_confidence: float = 0.20,
+    max_reproj_rmse_px: float = 65.0,
 ) -> Tuple[np.ndarray, float]:
     """
     Confidence-weighted Direct Linear Transformation (DLT) mirroring `opencap-core/utilsChecker.py`
-    and `Pose2Sim.triangulation`.
-
-    Args:
-        projection_matrices: List of (3, 4) camera projection matrices P_i = K_i [R_i | t_i].
-        keypoints_2d: List of (u_px, v_px, confidence) observations per camera.
-        min_confidence: Minimum confidence required for a camera view to participate.
-
-    Returns:
-        (xyz_meters, mean_confidence)
+    and `Pose2Sim.triangulation`, with positive-depth cheirality and reprojection RMSE validation.
     """
     if len(projection_matrices) != len(keypoints_2d):
         raise ValueError("projection_matrices and keypoints_2d must have matching lengths.")
 
     rows = []
-    valid_confs = []
+    valid_views: List[Tuple[np.ndarray, float, float, float]] = []
     for P, (u, v, conf) in zip(projection_matrices, keypoints_2d):
         if conf >= min_confidence and math.isfinite(u) and math.isfinite(v):
             w = float(math.sqrt(max(conf, 1e-4)))
             rows.append(w * (u * P[2, :] - P[0, :]))
             rows.append(w * (v * P[2, :] - P[1, :]))
-            valid_confs.append(conf)
+            valid_views.append((P, float(u), float(v), float(conf)))
 
-    if len(valid_confs) < 2:
+    if len(valid_views) < 2:
         return np.zeros(3, dtype=np.float64), 0.0
 
     A = np.vstack(rows)
@@ -72,8 +95,29 @@ def triangulate_point_dlt(
     if abs(homog[3]) < 1e-9:
         return np.zeros(3, dtype=np.float64), 0.0
 
-    xyz = homog[:3] / homog[3]
-    return xyz.astype(np.float64), float(np.mean(valid_confs))
+    xyz = (homog[:3] / homog[3]).astype(np.float64)
+    homog_unit = np.append(xyz, 1.0)
+
+    # Cheirality & reprojection consistency check: point must lie in front of cameras (depth > 0)
+    positive_depths = 0
+    sq_err_sum = 0.0
+    for P, u_obs, v_obs, _ in valid_views:
+        proj = P @ homog_unit
+        if proj[2] > 1e-4:
+            positive_depths += 1
+            du = (proj[0] / proj[2]) - u_obs
+            dv = (proj[1] / proj[2]) - v_obs
+            sq_err_sum += du * du + dv * dv
+
+    if positive_depths < 2:
+        return np.zeros(3, dtype=np.float64), 0.0
+
+    reproj_rmse = math.sqrt(sq_err_sum / positive_depths)
+    if reproj_rmse > max_reproj_rmse_px:
+        return np.zeros(3, dtype=np.float64), 0.0
+
+    mean_conf = float(np.mean([v[3] for v in valid_views]))
+    return xyz, mean_conf
 
 
 def synchronize_streams(
@@ -83,7 +127,8 @@ def synchronize_streams(
 ) -> int:
     """
     Estimates integer frame offset `lag` (positive means `target` lags behind `ref` by `lag` frames)
-    by cross-correlating vertical keypoint velocities, following `opencap-core/utilsSync.py`.
+    by cross-correlating vertical keypoint velocities across the full overlap of unequal-length streams,
+    following `opencap-core/utilsSync.py`.
     """
     ref = np.asarray(vertical_series_ref, dtype=np.float64)
     tgt = np.asarray(vertical_series_target, dtype=np.float64)
@@ -97,20 +142,24 @@ def synchronize_streams(
 
     best_lag = 0
     best_corr = -1e9
-    n = min(v_ref.size, v_tgt.size)
-    bound = min(max_lag_frames, n - 4)
+    max_pos_lag = min(max_lag_frames, v_tgt.size - 4)
+    max_neg_lag = min(max_lag_frames, v_ref.size - 4)
 
-    for lag in range(-bound, bound + 1):
+    for lag in range(-max_neg_lag, max_pos_lag + 1):
         if lag >= 0:
-            a = v_ref[: n - lag]
-            b = v_tgt[lag:n]
+            overlap = min(v_ref.size, v_tgt.size - lag)
+            if overlap < 4:
+                continue
+            a = v_ref[:overlap]
+            b = v_tgt[lag : lag + overlap]
         else:
             k = -lag
-            a = v_ref[k:n]
-            b = v_tgt[: n - k]
-        if a.size < 4:
-            continue
-        corr = float(np.dot(a, b) / a.size)
+            overlap = min(v_ref.size - k, v_tgt.size)
+            if overlap < 4:
+                continue
+            a = v_ref[k : k + overlap]
+            b = v_tgt[:overlap]
+        corr = float(np.dot(a, b) / overlap)
         if corr > best_corr:
             best_corr = corr
             best_lag = lag
@@ -125,7 +174,7 @@ def butterworth_filtfilt(
 ) -> np.ndarray:
     """
     Zero-lag 4th-order Butterworth low-pass filter implemented directly in NumPy
-    (cascaded forward-backward 2nd-order bilinear biquad with odd-symmetric reflection).
+    (cascaded forward-backward 2nd-order bilinear biquad with frequency-adaptive odd-symmetric reflection).
     """
     x = np.asarray(signal_1d, dtype=np.float64)
     x = np.where(np.isfinite(x), x, 0.0)
@@ -146,7 +195,8 @@ def butterworth_filtfilt(
     b1 = 2.0 * a0 * (1.0 / k2 - 1.0)
     b2 = 1.0 - (a0 + a1 + a2 + b1)
 
-    pad = min(12, n - 1)
+    desired_pad = max(15, int(2.5 * sample_rate_hz / safe_fc))
+    pad = min(desired_pad, n - 1)
     left_pad = 2.0 * x[0] - x[pad:0:-1]
     right_pad = 2.0 * x[-1] - x[-2 : -pad - 2 : -1]
     padded = np.concatenate([left_pad, x, right_pad])
@@ -204,6 +254,80 @@ def format_opensim_trc(
     return "\n".join(lines) + "\n"
 
 
+def format_opensim_mot(
+    frames: Sequence[Dict[str, Any]],
+    fps: float,
+    cutoff_hz: float = 6.0,
+) -> str:
+    """
+    Formats session `jointAngles` frames into zero-lag Butterworth-smoothed OpenSim `.mot`
+    (`LaiUhlrich2022` 26-column coordinate table).
+    """
+    n_rows = len(frames)
+    n_cols = len(MOT_COORDINATE_COLUMNS)
+    if n_rows == 0:
+        raise ValueError("Cannot write MOT with 0 frames.")
+
+    raw_channels = np.zeros((n_rows, n_cols - 1), dtype=np.float64)
+    for idx, frame in enumerate(frames):
+        a = frame.get("jointAngles", {}) or {}
+        raw_channels[idx, :] = [
+            float(a.get("pelvisTilt", 0.0)),
+            float(a.get("pelvisList", 0.0)),
+            float(a.get("pelvisRotation", 0.0)),
+            float(a.get("pelvisTx", 0.0)),
+            float(a.get("pelvisTy", 0.90)),
+            float(a.get("pelvisTz", 0.0)),
+            float(a.get("hipFlexionRight", 0.0)),
+            float(a.get("hipAdductionRight", 0.0)),
+            float(a.get("hipRotationRight", 0.0)),
+            float(a.get("kneeFlexionRight", 0.0)),
+            float(a.get("ankleDorsiflexionRight", 0.0)),
+            float(a.get("hipFlexionLeft", 0.0)),
+            float(a.get("hipAdductionLeft", 0.0)),
+            float(a.get("hipRotationLeft", 0.0)),
+            float(a.get("kneeFlexionLeft", 0.0)),
+            float(a.get("ankleDorsiflexionLeft", 0.0)),
+            float(a.get("trunkTiltSagittal", 0.0)),
+            float(a.get("trunkLateralLean", 0.0)),
+            float(a.get("trunkRotation", 0.0)),
+            float(a.get("shoulderFlexionRight", 0.0)),
+            -float(a.get("shoulderAbductionRight", 0.0)),
+            float(a.get("elbowFlexionRight", 0.0)),
+            float(a.get("shoulderFlexionLeft", 0.0)),
+            -float(a.get("shoulderAbductionLeft", 0.0)),
+            float(a.get("elbowFlexionLeft", 0.0)),
+        ]
+
+    smoothed = np.empty_like(raw_channels)
+    for ch in range(raw_channels.shape[1]):
+        smoothed[:, ch] = butterworth_filtfilt(raw_channels[:, ch], fps, cutoff_hz)
+
+    header = [
+        "Coordinates",
+        "version=1",
+        f"nRows={n_rows}",
+        f"nColumns={n_cols}",
+        "inDegrees=yes",
+        "",
+        "Units are S.I. units (second, meters, Newtons, ...)",
+        "Angles are in degrees.",
+        "",
+        "endheader",
+        "\t".join(MOT_COORDINATE_COLUMNS),
+    ]
+
+    t0_ms = float(frames[0].get("timestampMs", 0.0)) if frames else 0.0
+    rows = []
+    for i in range(n_rows):
+        raw_t = (float(frames[i].get("timestampMs", 0.0)) - t0_ms) / 1000.0
+        t_sec = (i / max(fps, 1.0)) if (i > 0 and raw_t <= 0.0) else max(0.0, raw_t)
+        vals = "\t".join(f"{smoothed[i, ch]:.4f}" for ch in range(smoothed.shape[1]))
+        rows.append(f"{t_sec:.5f}\t{vals}")
+
+    return "\n".join(header + rows) + "\n"
+
+
 def try_run_opensim_ik(trc_path: Path, ik_setup_xml: Optional[Path] = None) -> Dict[str, str]:
     """
     Invokes `opensim-cmd` if installed on the host machine; otherwise returns graceful instructions.
@@ -229,11 +353,11 @@ def try_run_opensim_ik(trc_path: Path, ik_setup_xml: Optional[Path] = None) -> D
     }
 
 
-def process_session_payload(payload: Dict) -> Dict:
+def process_session_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
     """
     Processes a KineticCap JSON v2 session payload:
     applies zero-lag Butterworth smoothing across all 43 OpenCap anatomical markers
-    and returns smoothed TRC text + summary diagnostics.
+    and joint coordinate trajectories, returning smoothed `.trc` and `.mot` text + diagnostics.
     """
     session = payload.get("session", payload)
     frames = session.get("frames", [])
@@ -252,6 +376,8 @@ def process_session_payload(payload: Dict) -> Dict:
         )
     else:
         first_lms = frames[0].get("landmarks", [])
+        if not first_lms:
+            raise ValueError("Session frames contain neither openCapMarkers43 nor landmarks.")
         marker_names = [lm["name"].replace(" ", "_") for lm in first_lms]
         raw = np.array(
             [[[lm["worldX"], lm["worldY"], lm["worldZ"]] for lm in f["landmarks"]] for f in frames],
@@ -264,6 +390,7 @@ def process_session_payload(payload: Dict) -> Dict:
             smoothed[:, m_idx, axis] = butterworth_filtfilt(raw[:, m_idx, axis], fps, cutoff_hz)
 
     trc_text = format_opensim_trc(marker_names, smoothed, fps=fps)
+    mot_text = format_opensim_mot(frames, fps=fps, cutoff_hz=cutoff_hz)
     return {
         "status": "ok",
         "frameCount": int(raw.shape[0]),
@@ -271,4 +398,5 @@ def process_session_payload(payload: Dict) -> Dict:
         "fps": fps,
         "cutoffHz": cutoff_hz,
         "trcContent": trc_text,
+        "motContent": mot_text,
     }

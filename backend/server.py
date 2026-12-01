@@ -14,6 +14,7 @@ import argparse
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List
+from urllib.parse import urlsplit
 
 import numpy as np
 
@@ -72,7 +73,7 @@ try:
     app = FastAPI(
         title="KineticCap OpenCap/Pose2Sim Offline Service",
         version="2.0.0",
-        description="Local privacy-first multi-camera triangulation, Butterworth filtering, and OpenSim TRC server.",
+        description="Local privacy-first multi-camera triangulation, Butterworth filtering, and OpenSim TRC/MOT server.",
     )
 
     @app.get("/health")
@@ -102,33 +103,46 @@ except ImportError:
 
 
 class StandaloneBiomechRequestHandler(BaseHTTPRequestHandler):
+    def _send_cors_headers(self) -> None:
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+
     def _write_json(self, code: int, body: Dict[str, Any]) -> None:
         encoded = json.dumps(body).encode("utf-8")
         self.send_response(code)
-        self.send_header("Content-Type", "application/json")
+        self._send_cors_headers()
+        self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(encoded)))
         self.end_headers()
         self.wfile.write(encoded)
 
+    def do_OPTIONS(self) -> None:  # noqa: N802
+        self.send_response(204)
+        self._send_cors_headers()
+        self.end_headers()
+
     def do_GET(self) -> None:  # noqa: N802
-        if self.path == "/health":
+        route = urlsplit(self.path).path
+        if route == "/health":
             self._write_json(200, {"status": "ok", "service": "kineticcap-standalone-backend"})
         else:
-            self._write_json(404, {"error": "Not found"})
+            self._write_json(404, {"error": f"Unknown route {route}"})
 
     def do_POST(self) -> None:  # noqa: N802
+        route = urlsplit(self.path).path
         length = int(self.headers.get("Content-Length", "0"))
         raw = self.rfile.read(length) if length > 0 else b"{}"
         try:
             payload = json.loads(raw.decode("utf-8"))
-            if self.path == "/api/v1/process-monocular":
+            if route == "/api/v1/process-monocular":
                 self._write_json(200, process_session_payload(payload))
-            elif self.path == "/api/v1/triangulate-dlt":
+            elif route == "/api/v1/triangulate-dlt":
                 self._write_json(200, handle_multiview_triangulation(payload))
-            elif self.path == "/api/v1/sync-streams":
+            elif route == "/api/v1/sync-streams":
                 self._write_json(200, handle_sync_request(payload))
             else:
-                self._write_json(404, {"error": f"Unknown route {self.path}"})
+                self._write_json(404, {"error": f"Unknown route {route}"})
         except Exception as exc:  # noqa: BLE001
             self._write_json(400, {"status": "error", "detail": str(exc)})
 
