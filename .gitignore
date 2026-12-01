@@ -29,10 +29,9 @@ Thumbs.db
 credentials.json
 
 # Large ML Model Binaries (downloaded via Gradle task / runtime downloader)
-app/src/main/assets/*.task
-app/src/main/assets/*.onnx
-app/src/main/assets/*.tflite
-backend/models/*.onnx
+**/*.task
+**/*.onnx
+**/*.tflite
 backend/models/*.pt
 backend/models/*.pth
 *.bin
