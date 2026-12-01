@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -59,6 +60,7 @@ fun SessionsAndExportScreen(
     onTogglePlayback: () -> Unit,
     onScrubFrame: (Int) -> Unit,
     onExportSession: (CaptureSession, ExportFormat) -> Unit,
+    onProcessViaBackend: (CaptureSession) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var selectedChannel by remember { mutableStateOf(WaveformJointChannel.KNEE_FLEXION) }
@@ -88,7 +90,7 @@ fun SessionsAndExportScreen(
                     .padding(20.dp)
             ) {
                 Text(
-                    text = "No recorded sessions yet. Open Capture and record a movement trial to inspect joint waveforms and export TRC, MOT, BVH, or JSON files.",
+                    text = "No recorded sessions yet. Open Capture and record a movement trial to inspect joint waveforms and export TRC, MOT, BVH, CSV, or JSON files.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = KineticPalette.MutedSteel
                 )
@@ -176,8 +178,8 @@ fun SessionsAndExportScreen(
                 ) {
                     PoseGoniometerCanvas(
                         poseFrame = currentFrame,
-                        sourceWidth = 480,
-                        sourceHeight = 640,
+                        sourceWidth = activeSession.frameWidth.coerceAtLeast(1),
+                        sourceHeight = activeSession.frameHeight.coerceAtLeast(1),
                         showGoniometerArcs = true,
                         show43Markers = uiState.settings.show43DenseMarkers,
                         showBackdropGrid = true,
@@ -276,7 +278,7 @@ fun SessionsAndExportScreen(
                 onScrubFrame = onScrubFrame
             )
 
-            // Export Studio (TRC, MOT, BVH, JSON)
+            // Export Studio (TRC, MOT, BVH, CSV, JSON + Optional Offline FastAPI Server)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -338,6 +340,47 @@ fun SessionsAndExportScreen(
                                 color = KineticPalette.ObsidianSlate
                             )
                         }
+                    }
+                }
+
+                // Self-hosted FastAPI / Pose2Sim Server Refinement Action
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(KineticPalette.ElevatedInstrument, RoundedCornerShape(8.dp))
+                        .border(1.dp, KineticPalette.ContralateralAmber.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Offline FastAPI / OpenSim server",
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
+                            color = KineticPalette.CalibrationChalk
+                        )
+                        Text(
+                            text = "Send trial to ${uiState.settings.backendServerUrl} for desktop Butterworth & IK refinement",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = KineticPalette.MutedSteel
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Button(
+                        onClick = { onProcessViaBackend(activeSession) },
+                        enabled = !uiState.isProcessingBackend,
+                        colors = ButtonDefaults.buttonColors(containerColor = KineticPalette.ContralateralAmber)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CloudSync,
+                            contentDescription = null,
+                            tint = KineticPalette.ObsidianSlate
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (uiState.isProcessingBackend) "Sending..." else "Process on server",
+                            color = KineticPalette.ObsidianSlate
+                        )
                     }
                 }
 

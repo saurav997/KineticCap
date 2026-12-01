@@ -191,31 +191,41 @@ data class CaptureSession(
     val calibration: CalibrationProfile,
     val summaryMetrics: SessionSummaryMetrics,
     val frames: List<PoseFrame> = emptyList(),
+    val frameWidth: Int = 480,
+    val frameHeight: Int = 640,
     val videoFilePath: String? = null
 )
 
 @Serializable
-enum class PoseModelChoice(val displayName: String, val subtitle: String) {
-    ONNX_RTMPOSE_M(
-        "RTMPose-m (ONNX Runtime)",
-        "High-accuracy SimCC keypoints via ONNX 1.32 + NNAPI/XNNPACK"
-    ),
-    MEDIAPIPE_HEAVY(
-        "MediaPipe Pose Heavy",
-        "Highest monocular 3D precision (33 landmarks, higher GPU load)"
-    ),
+enum class PoseModelChoice(val displayName: String, val shortBadge: String, val subtitle: String) {
     MEDIAPIPE_FULL(
         "MediaPipe Pose Full",
-        "Balanced 30 FPS 3D tracking for general gait and squats"
+        "MP Full",
+        "Balanced 33-landmark metric 3D world tracking on GPU/XNNPACK"
+    ),
+    ONNX_RTMPOSE_M(
+        "RTMPose-m (ONNX Runtime)",
+        "RTMPose ONNX",
+        "High-accuracy SimCC keypoints via ONNX 1.32 + XNNPACK/NNAPI"
     ),
     MEDIAPIPE_LITE(
         "MediaPipe Pose Lite",
-        "Lowest thermal and battery draw on entry-level phones"
+        "MP Lite 30fps",
+        "High-FPS 33-landmark metric 3D tracking for sustained 30 FPS sessions"
+    ),
+    MEDIAPIPE_HEAVY(
+        "MediaPipe Pose Heavy",
+        "MediaPipe Heavy",
+        "Maximum monocular 3D precision (auto-falls back to Full if unstaged)"
     ),
     BIOMECH_SIMULATOR(
         "Kinematic Reference Twin",
+        "Reference Twin",
         "Deterministic gait, squat, lunge, and T-pose signal generator"
-    )
+    );
+
+    val isMediaPipe: Boolean
+        get() = this == MEDIAPIPE_FULL || this == MEDIAPIPE_LITE || this == MEDIAPIPE_HEAVY
 }
 
 @Serializable
@@ -244,7 +254,7 @@ enum class SimulatedMovementPreset(val label: String) {
 
 @Serializable
 data class PipelineSettings(
-    val modelChoice: PoseModelChoice = PoseModelChoice.ONNX_RTMPOSE_M,
+    val modelChoice: PoseModelChoice = PoseModelChoice.MEDIAPIPE_LITE,
     val delegate: HardwareDelegate = HardwareDelegate.AUTO_NPU_GPU,
     val captureQuality: CaptureQuality = CaptureQuality.BALANCED_720P,
     val oneEuroMinCutoffHz: Float = 1.4f,
@@ -255,7 +265,7 @@ data class PipelineSettings(
     val useFrontCamera: Boolean = false,
     val showGoniometerArcs: Boolean = true,
     val show43DenseMarkers: Boolean = false,
-    val backendServerUrl: String = "http://10.0.2.2:8000"
+    val backendServerUrl: String = "http://127.0.0.1:8000"
 )
 
 data class PerformanceTelemetry(

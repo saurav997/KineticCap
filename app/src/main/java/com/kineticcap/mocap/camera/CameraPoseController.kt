@@ -1,26 +1,31 @@
 package com.kineticcap.mocap.camera
 
-import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.ImageFormat
-import android.graphics.Matrix
-import android.graphics.SurfaceTexture
-import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
-import android.hardware.camera2.CameraDevice
-import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
-import android.media.Image
-import android.media.ImageReader
-import android.os.Handler
-import android.os.HandlerThread
 import android.os.SystemClock
 import android.util.Range
 import android.util.Size
-import android.view.Surface
-import android.view.TextureView
-import android.view.WindowManager
+import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.LifecycleOwner
 import com.kineticcap.mocap.domain.model.CaptureQuality
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import kotlin.math.cos
+import kotlin.math.sin
 
 data class CameraHardwareIntrinsics(
     val focalLengthMm: Float = 4.25f,
@@ -32,10 +37,132 @@ data class CameraHardwareIntrinsics(
 
 /**
  * Pure math helper mapping normalized `[0..1]` upright image coordinates onto view canvas pixels
- * under center-crop (`FILL_CENTER`) scaling across both Portrait and Landscape orientations.
+ * AND computing the exact matching `FILL_CENTER` center-crop affine transform across all 4 display
+ * rotations (`0°/90°/180°/270°`) and phone/tablet sensor mountings (`0°/90°/180°/270°`).
  */
 object ViewportCoordinateMapper {
     data class MappedPoint(val xPx: Float, val yPx: Float)
+
+    data class TextureViewTransformSpec(
+        val preScaleX: Float,
+        val preScaleY: Float,
+        val postRotateDeg: Float,
+        val centerX: Float,
+        val centerY: Float,
+        val uprightWidth: Int,
+        val uprightHeight: Int
+    ) {
+        fun transformNaturalBufferPoint(u0: Float, v0: Float, viewWidth: Float, viewHeight: Float): MappedPoint {
+            val x0 = u0 * viewWidth
+            val y0 = v0 * viewHeight
+            val sx = (x0 - centerX) * preScaleX
+            val sy = (y0 - centerY) * preScaleY
+            val rad = Math.toRadians(postRotateDeg.toDouble())
+            val c = cos(rad).toFloat()
+            val s = sin(rad).toFloat()
+            val rx = sx * c - sy * s
+            val ry = sx * s + sy * c
+            return MappedPoint(centerX + rx, centerY + ry)
+        }
+    }
+
+    fun computeUprightDimensions(
+        rawSensorWidth: Int,
+        rawSensorHeight: Int,
+        sensorOrientationDeg: Int,
+        displayRotationDeg: Int,
+        isFrontFacing: Boolean
+    ): Pair<Int, Int> {
+        val rot = computeUprightRotationDegrees(sensorOrientationDeg, displayRotationDeg, isFrontFacing)
+        return if (rot == 90 || rot == 270) {
+            rawSensorHeight to rawSensorWidth
+        } else {
+            rawSensorWidth to rawSensorHeight
+        }
+    }
+
+    fun computeUprightRotationDegrees(
+        sensorOrientationDeg: Int,
+        displayRotationDeg: Int,
+        isFrontFacing: Boolean
+    ): Int {
+        val normDisp = ((displayRotationDeg % 360) + 360) % 360
+        val normSens = ((sensorOrientationDeg % 360) + 360) % 360
+        return if (isFrontFacing) {
+            (normSens + normDisp) % 360
+        } else {
+            (normSens - normDisp + 360) % 360
+        }
+    }
+
+    fun computeTextureViewTransform(
+        rawBufferWidth: Int,
+        rawBufferHeight: Int,
+        viewWidth: Float,
+        viewHeight: Float,
+        sensorOrientationDeg: Int,
+        displayRotationDeg: Int,
+        isFrontFacing: Boolean = false
+    ): TextureViewTransformSpec {
+        val (uprightW, uprightH) = computeUprightDimensions(
+            rawBufferWidth,
+            rawBufferHeight,
+            sensorOrientationDeg,
+            displayRotationDeg,
+            isFrontFacing
+        )
+        val safeViewW = viewWidth.coerceAtLeast(1f)
+        val safeViewH = viewHeight.coerceAtLeast(1f)
+        val centerX = safeViewW * 0.5f
+        val centerY = safeViewH * 0.5f
+
+        val fillScale = maxOf(
+            safeViewW / uprightW.coerceAtLeast(1).toFloat(),
+            safeViewH / uprightH.coerceAtLeast(1).toFloat()
+        )
+        val targetW = uprightW * fillScale
+        val targetH = uprightH * fillScale
+
+        val normDisp = ((displayRotationDeg % 360) + 360) % 360
+        return when (normDisp) {
+            90 -> TextureViewTransformSpec(
+                preScaleX = targetH / safeViewW,
+                preScaleY = targetW / safeViewH,
+                postRotateDeg = -90f,
+                centerX = centerX,
+                centerY = centerY,
+                uprightWidth = uprightW,
+                uprightHeight = uprightH
+            )
+            270 -> TextureViewTransformSpec(
+                preScaleX = targetH / safeViewW,
+                preScaleY = targetW / safeViewH,
+                postRotateDeg = 90f,
+                centerX = centerX,
+                centerY = centerY,
+                uprightWidth = uprightW,
+                uprightHeight = uprightH
+            )
+            180 -> TextureViewTransformSpec(
+                preScaleX = targetW / safeViewW,
+                preScaleY = targetH / safeViewH,
+                postRotateDeg = 180f,
+                centerX = centerX,
+                centerY = centerY,
+                uprightWidth = uprightW,
+                uprightHeight = uprightH
+            )
+            else -> TextureViewTransformSpec(
+                preScaleX = targetW / safeViewW,
+                preScaleY = targetH / safeViewH,
+                postRotateDeg = 0f,
+                centerX = centerX,
+                centerY = centerY,
+                uprightWidth = uprightW,
+                uprightHeight = uprightH
+            )
+        }
+    }
 
     fun mapNormalizedToCanvas(
         normX: Float,
@@ -64,305 +191,193 @@ object ViewportCoordinateMapper {
 }
 
 /**
- * Low-latency Camera2 capture & analysis pipeline with:
- * - Keep-only-latest (`maxImages = 2` + `acquireLatestImage()`) ring buffer
- * - Locked `[30, 30]` AE target FPS range to prevent motion blur
- * - Hardware focal-length & physical sensor dimension extraction for OpenCap calibration
- * - Zero-allocation integer YUV_420_888 -> upright ARGB8888 conversion
+ * Low-latency Jetpack CameraX (`1.4.1`) + `Camera2Interop` capture & pose analysis controller:
+ * - `ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST` zero-backlog ring buffer
+ * - Native NEON/libyuv `OUTPUT_IMAGE_FORMAT_RGBA_8888` with `setOutputImageRotationEnabled(true)`
+ * - Locked `[30, 30]` AE target FPS range via `Camera2Interop` to suppress motion blur
+ * - Hardware focal-length & physical sensor dimension extraction via `Camera2CameraInfo`
+ * - Zero-allocation bulk byte-to-ARGB8888 transfer preserving true Left/Right chirality
  */
 class CameraPoseController(
     private val context: Context,
     private val onIntrinsicsAvailable: (CameraHardwareIntrinsics) -> Unit,
     private val onFrameAvailable: (rgba: IntArray, uprightWidth: Int, uprightHeight: Int, timestampMs: Long, isMirrored: Boolean) -> Unit
 ) {
-    private val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
-    private var backgroundThread: HandlerThread? = null
-    private var backgroundHandler: Handler? = null
+    private var cameraProvider: ProcessCameraProvider? = null
+    private var analysisExecutor: ExecutorService? = null
 
-    private var cameraDevice: CameraDevice? = null
-    private var captureSession: CameraCaptureSession? = null
-    private var imageReader: ImageReader? = null
-
-    private var activeQuality: CaptureQuality = CaptureQuality.BALANCED_720P
-    private var useFrontCamera: Boolean = false
-    private var sensorOrientationDeg: Int = 90
-    private var reusableRgba = IntArray(320 * 240)
+    private var reusableRowBytes = ByteArray(640 * 480 * 4)
+    private var reusableRgba = IntArray(640 * 480)
     @Volatile
-    private var isAnalyzingFrame = false
+    private var isFrontSensor: Boolean = false
 
-    @SuppressLint("MissingPermission")
+    @OptIn(ExperimentalCamera2Interop::class)
     fun start(
-        textureView: TextureView,
+        lifecycleOwner: LifecycleOwner,
+        previewView: PreviewView,
         quality: CaptureQuality,
         frontCamera: Boolean
     ) {
         stop()
-        activeQuality = quality
-        useFrontCamera = frontCamera
-
-        val thread = HandlerThread("KineticCap-CameraInfer").apply { start() }
-        backgroundThread = thread
-        val handler = Handler(thread.looper)
-        backgroundHandler = handler
-
-        if (textureView.isAvailable) {
-            openCameraInternal(textureView, handler)
-        } else {
-            textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
-                    openCameraInternal(textureView, handler)
-                }
-
-                override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
-                    configureTransform(textureView, width, height)
-                }
-
-                override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean = true
-                override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
-            }
+        val executor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "KineticCap-CameraXInfer").apply { priority = Thread.NORM_PRIORITY + 1 }
         }
-    }
+        analysisExecutor = executor
 
-    @SuppressLint("MissingPermission")
-    private fun openCameraInternal(textureView: TextureView, handler: Handler) {
-        runCatching {
-            val desiredFacing = if (useFrontCamera) {
-                CameraCharacteristics.LENS_FACING_FRONT
-            } else {
-                CameraCharacteristics.LENS_FACING_BACK
-            }
+        val providerFuture = ProcessCameraProvider.getInstance(context)
+        providerFuture.addListener({
+            runCatching {
+                val provider = providerFuture.get()
+                cameraProvider = provider
+                provider.unbindAll()
 
-            val cameraId = cameraManager.cameraIdList.firstOrNull { id ->
-                cameraManager.getCameraCharacteristics(id)
-                    .get(CameraCharacteristics.LENS_FACING) == desiredFacing
-            } ?: cameraManager.cameraIdList.firstOrNull() ?: return
-
-            val chars = cameraManager.getCameraCharacteristics(cameraId)
-            val focalMm = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
-                ?.firstOrNull() ?: 4.25f
-            val sensorSize = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
-            sensorOrientationDeg = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
-            val isFront = chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
-
-            onIntrinsicsAvailable(
-                CameraHardwareIntrinsics(
-                    focalLengthMm = focalMm,
-                    sensorWidthMm = sensorSize?.width ?: 5.6f,
-                    sensorHeightMm = sensorSize?.height ?: 4.2f,
-                    sensorOrientationDeg = sensorOrientationDeg,
-                    isFrontFacing = isFront
-                )
-            )
-
-            // Analysis stream uses half-resolution (max 640x480) for sub-5ms YUV decode while preview stays crisp
-            val analysisW = minOf(activeQuality.width, 640)
-            val analysisH = minOf(activeQuality.height, 480)
-            val reader = ImageReader.newInstance(analysisW, analysisH, ImageFormat.YUV_420_888, 2)
-            reader.setOnImageAvailableListener({ ir ->
-                val image = ir.acquireLatestImage() ?: return@setOnImageAvailableListener
-                if (isAnalyzingFrame) {
-                    image.close()
-                    return@setOnImageAvailableListener
+                val desiredSelector = if (frontCamera) {
+                    CameraSelector.DEFAULT_FRONT_CAMERA
+                } else {
+                    CameraSelector.DEFAULT_BACK_CAMERA
                 }
-                isAnalyzingFrame = true
-                try {
-                    processYuvImage(image, isFront)
-                } finally {
-                    image.close()
-                    isAnalyzingFrame = false
-                }
-            }, handler)
-            imageReader = reader
-
-            configureTransform(textureView, textureView.width, textureView.height)
-
-            cameraManager.openCamera(cameraId, object : CameraDevice.StateCallback() {
-                override fun onOpened(camera: CameraDevice) {
-                    cameraDevice = camera
-                    createPreviewAndAnalysisSession(camera, textureView, reader, chars, handler)
+                val activeSelector = when {
+                    provider.hasCamera(desiredSelector) -> desiredSelector
+                    provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) -> CameraSelector.DEFAULT_BACK_CAMERA
+                    provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) -> CameraSelector.DEFAULT_FRONT_CAMERA
+                    else -> return@runCatching
                 }
 
-                override fun onDisconnected(camera: CameraDevice) {
-                    camera.close()
-                    cameraDevice = null
+                val aspectStrategy = if (quality == CaptureQuality.FAST_480P) {
+                    AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
+                } else {
+                    AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
                 }
 
-                override fun onError(camera: CameraDevice, error: Int) {
-                    camera.close()
-                    cameraDevice = null
+                val previewResSelector = ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(aspectStrategy)
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            Size(quality.width, quality.height),
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                        )
+                    )
+                    .build()
+
+                val analysisTargetW = minOf(quality.width, 640)
+                val analysisTargetH = if (quality == CaptureQuality.FAST_480P) 480 else 360
+                val analysisResSelector = ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(aspectStrategy)
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            Size(analysisTargetW, analysisTargetH),
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
+                        )
+                    )
+                    .build()
+
+                val targetFps = quality.targetFps
+                val previewBuilder = Preview.Builder()
+                    .setResolutionSelector(previewResSelector)
+                Camera2Interop.Extender(previewBuilder)
+                    .setCaptureRequestOption(
+                        CaptureRequest.CONTROL_AF_MODE,
+                        CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+                    )
+                    .setCaptureRequestOption(
+                        CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
+                        Range(targetFps, targetFps)
+                    )
+                val preview = previewBuilder.build().also {
+                    it.surfaceProvider = previewView.surfaceProvider
                 }
-            }, handler)
-        }
-    }
 
-    private fun createPreviewAndAnalysisSession(
-        camera: CameraDevice,
-        textureView: TextureView,
-        reader: ImageReader,
-        chars: CameraCharacteristics,
-        handler: Handler
-    ) {
-        val surfaceTexture = textureView.surfaceTexture ?: return
-        surfaceTexture.setDefaultBufferSize(activeQuality.width, activeQuality.height)
-        val previewSurface = Surface(surfaceTexture)
-        val analysisSurface = reader.surface
+                val analysisBuilder = ImageAnalysis.Builder()
+                    .setResolutionSelector(analysisResSelector)
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+                    .setOutputImageRotationEnabled(true)
+                val imageAnalysis = analysisBuilder.build()
 
-        val fpsRanges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
-        val optimalFpsRange = chooseOptimalFpsRange(fpsRanges, activeQuality.targetFps)
-
-        @Suppress("DEPRECATION")
-        camera.createCaptureSession(
-            listOf(previewSurface, analysisSurface),
-            object : CameraCaptureSession.StateCallback() {
-                override fun onConfigured(session: CameraCaptureSession) {
-                    if (cameraDevice == null) return
-                    captureSession = session
-                    runCatching {
-                        val reqBuilder = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
-                            addTarget(previewSurface)
-                            addTarget(analysisSurface)
-                            set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
-                            optimalFpsRange?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
-                        }
-                        session.setRepeatingRequest(reqBuilder.build(), null, handler)
+                imageAnalysis.setAnalyzer(executor) { imageProxy ->
+                    try {
+                        processRgbaImageProxy(imageProxy, isFrontSensor)
+                    } finally {
+                        imageProxy.close()
                     }
                 }
 
-                override fun onConfigureFailed(session: CameraCaptureSession) = Unit
-            },
-            handler
-        )
+                val camera = provider.bindToLifecycle(
+                    lifecycleOwner,
+                    activeSelector,
+                    preview,
+                    imageAnalysis
+                )
+
+                val c2Info = Camera2CameraInfo.from(camera.cameraInfo)
+                val focalMm = c2Info.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+                    ?.firstOrNull() ?: 4.25f
+                val sensorSize = c2Info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+                val sensorRot = c2Info.getCameraCharacteristic(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+                val facing = c2Info.getCameraCharacteristic(CameraCharacteristics.LENS_FACING)
+                isFrontSensor = facing == CameraCharacteristics.LENS_FACING_FRONT
+
+                onIntrinsicsAvailable(
+                    CameraHardwareIntrinsics(
+                        focalLengthMm = focalMm,
+                        sensorWidthMm = sensorSize?.width ?: 5.6f,
+                        sensorHeightMm = sensorSize?.height ?: 4.2f,
+                        sensorOrientationDeg = sensorRot,
+                        isFrontFacing = isFrontSensor
+                    )
+                )
+            }
+        }, ContextCompat.getMainExecutor(context))
     }
 
-    private fun chooseOptimalFpsRange(ranges: Array<Range<Int>>?, targetFps: Int): Range<Int>? {
-        if (ranges.isNullOrEmpty()) return null
-        // Prefer tight [30, 30] lock first, then highest steady lower bound <= targetFps
-        return ranges.firstOrNull { it.lower == targetFps && it.upper == targetFps }
-            ?: ranges.filter { it.upper >= targetFps - 2 }.maxByOrNull { it.lower }
-            ?: ranges.maxByOrNull { it.upper }
-    }
-
-    private fun processYuvImage(image: Image, isFront: Boolean) {
+    private fun processRgbaImageProxy(image: ImageProxy, isFront: Boolean) {
         val captureTimeMs = SystemClock.elapsedRealtime()
         val srcW = image.width
         val srcH = image.height
-        // Downsample 2x during YUV->RGB conversion for ultra-low memory & cache-friendly tensor prep
-        val step = if (srcW >= 640) 2 else 1
-        val sampledW = srcW / step
-        val sampledH = srcH / step
+        if (srcW <= 0 || srcH <= 0 || image.planes.isEmpty()) return
 
-        val displayRotDeg = getDisplayRotationDegrees()
-        val totalRotation = if (isFront) {
-            (sensorOrientationDeg + displayRotDeg) % 360
-        } else {
-            (sensorOrientationDeg - displayRotDeg + 360) % 360
+        val plane = image.planes[0]
+        val buf = plane.buffer
+        buf.rewind()
+        val totalBytes = buf.remaining()
+        if (totalBytes < srcW * 4) return
+
+        if (reusableRowBytes.size < totalBytes) {
+            reusableRowBytes = ByteArray(totalBytes)
+        }
+        buf.get(reusableRowBytes, 0, totalBytes)
+
+        val rowStride = plane.rowStride
+        val pixelStride = plane.pixelStride.coerceAtLeast(4)
+        val step = if (maxOf(srcW, srcH) > 720) 2 else 1
+        val outW = srcW / step
+        val outH = srcH / step
+        val neededPixels = outW * outH
+        if (reusableRgba.size < neededPixels) {
+            reusableRgba = IntArray(neededPixels)
         }
 
-        val swapAxes = totalRotation == 90 || totalRotation == 270
-        val outW = if (swapAxes) sampledH else sampledW
-        val outH = if (swapAxes) sampledW else sampledH
-        val needed = outW * outH
-        if (reusableRgba.size < needed) {
-            reusableRgba = IntArray(needed)
-        }
-
-        val yPlane = image.planes[0]
-        val uPlane = image.planes[1]
-        val vPlane = image.planes[2]
-        val yBuf = yPlane.buffer
-        val uBuf = uPlane.buffer
-        val vBuf = vPlane.buffer
-        val yRowStride = yPlane.rowStride
-        val uvRowStride = uPlane.rowStride
-        val uvPixelStride = uPlane.pixelStride
-
-        val uLimit = (uBuf.limit() - 1).coerceAtLeast(0)
-        val vLimit = (vBuf.limit() - 1).coerceAtLeast(0)
-        val yLimit = (yBuf.limit() - 1).coerceAtLeast(0)
-
-        for (sy in 0 until sampledH) {
-            val py = sy * step
-            val yRow = py * yRowStride
-            val uvRow = (py shr 1) * uvRowStride
-            for (sx in 0 until sampledW) {
-                val px = sx * step
-                val yVal = (yBuf.get((yRow + px).coerceIn(0, yLimit)).toInt() and 0xFF)
-                val uvOffset = uvRow + (px shr 1) * uvPixelStride
-                val uVal = (uBuf.get(uvOffset.coerceIn(0, uLimit)).toInt() and 0xFF) - 128
-                val vVal = (vBuf.get(uvOffset.coerceIn(0, vLimit)).toInt() and 0xFF) - 128
-
-                // ITU-R BT.601 fast fixed-point YUV -> RGB
-                val y1192 = 1192 * (yVal - 16).coerceAtLeast(0)
-                val r = ((y1192 + 1634 * vVal) shr 10).coerceIn(0, 255)
-                val g = ((y1192 - 833 * vVal - 400 * uVal) shr 10).coerceIn(0, 255)
-                val b = ((y1192 + 2066 * uVal) shr 10).coerceIn(0, 255)
-                val argb = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-
-                val (dx, dy) = when (totalRotation) {
-                    90 -> (sampledH - 1 - sy) to sx
-                    180 -> (sampledW - 1 - sx) to (sampledH - 1 - sy)
-                    270 -> sy to (sampledW - 1 - sx)
-                    else -> sx to sy
-                }
-                val finalX = if (isFront) (outW - 1 - dx) else dx
-                reusableRgba[dy * outW + finalX] = argb
+        val maxByteIndex = totalBytes - 3
+        var dstIdx = 0
+        for (oy in 0 until outH) {
+            val rowBase = (oy * step) * rowStride
+            for (ox in 0 until outW) {
+                val off = (rowBase + (ox * step) * pixelStride).coerceIn(0, maxByteIndex)
+                val r = reusableRowBytes[off].toInt() and 0xFF
+                val g = reusableRowBytes[off + 1].toInt() and 0xFF
+                val b = reusableRowBytes[off + 2].toInt() and 0xFF
+                reusableRgba[dstIdx++] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
             }
         }
 
+        // CameraX ImageAnalysis RGBA_8888 is upright and un-mirrored (preserving true Left/Right chirality),
+        // while PreviewView mirrors front camera horizontally for natural selfie feedback.
         onFrameAvailable(reusableRgba, outW, outH, captureTimeMs, isFront)
     }
 
-    private fun configureTransform(textureView: TextureView, viewWidth: Int, viewHeight: Int) {
-        if (viewWidth <= 0 || viewHeight <= 0) return
-        val rotationDeg = getDisplayRotationDegrees()
-        val matrix = Matrix()
-        val centerX = viewWidth * 0.5f
-        val centerY = viewHeight * 0.5f
-
-        val bufW = activeQuality.height.toFloat()
-        val bufH = activeQuality.width.toFloat()
-
-        if (rotationDeg == 90 || rotationDeg == 270) {
-            matrix.postRotate((rotationDeg - 90).toFloat() - 90f, centerX, centerY)
-        } else if (rotationDeg == 180) {
-            matrix.postRotate(180f, centerX, centerY)
-        }
-
-        // Center-crop scale so camera feed fills viewport cleanly without aspect distortion
-        val viewRatio = viewWidth.toFloat() / viewHeight.toFloat()
-        val camRatio = if (rotationDeg == 90 || rotationDeg == 270) {
-            activeQuality.width.toFloat() / activeQuality.height.toFloat()
-        } else {
-            bufW / bufH
-        }
-        if (viewRatio > camRatio) {
-            matrix.postScale(1f, viewRatio / camRatio, centerX, centerY)
-        } else {
-            matrix.postScale(camRatio / viewRatio, 1f, centerX, centerY)
-        }
-        textureView.post { textureView.setTransform(matrix) }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun getDisplayRotationDegrees(): Int {
-        val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
-        return when (wm?.defaultDisplay?.rotation) {
-            Surface.ROTATION_90 -> 90
-            Surface.ROTATION_180 -> 180
-            Surface.ROTATION_270 -> 270
-            else -> 0
-        }
-    }
-
     fun stop() {
-        runCatching { captureSession?.close() }
-        captureSession = null
-        runCatching { cameraDevice?.close() }
-        cameraDevice = null
-        runCatching { imageReader?.close() }
-        imageReader = null
-        backgroundThread?.quitSafely()
-        backgroundThread = null
-        backgroundHandler = null
+        runCatching { cameraProvider?.unbindAll() }
+        analysisExecutor?.shutdownNow()
+        analysisExecutor = null
     }
 }

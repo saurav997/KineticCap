@@ -1,7 +1,7 @@
 package com.kineticcap.mocap.ui.screens
 
 import android.content.res.Configuration
-import android.view.TextureView
+import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,17 +35,22 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.kineticcap.mocap.domain.model.JointAngles
 import com.kineticcap.mocap.domain.model.PoseModelChoice
 import com.kineticcap.mocap.domain.model.SimulatedMovementPreset
@@ -54,23 +60,27 @@ import com.kineticcap.mocap.ui.theme.KineticPalette
 import com.kineticcap.mocap.ui.theme.TabularTelemetryStyle
 import java.util.Locale
 
+private val STUDIO_QUICK_MODELS = listOf(
+    PoseModelChoice.MEDIAPIPE_LITE,
+    PoseModelChoice.MEDIAPIPE_FULL,
+    PoseModelChoice.ONNX_RTMPOSE_M,
+    PoseModelChoice.BIOMECH_SIMULATOR
+)
+
 @Composable
 fun CaptureStudioScreen(
     uiState: MocapUiState,
     onRequestCameraPermission: () -> Unit,
-    onBindTextureView: (TextureView) -> Unit,
-    onStopCamera: () -> Unit,
+    onBindPreviewView: (LifecycleOwner, PreviewView) -> Unit,
+    onStopCamera: (PreviewView) -> Unit,
     onSwitchCamera: () -> Unit,
+    onSelectModelChoice: (PoseModelChoice) -> Unit,
     onToggleRecording: () -> Unit,
     onSelectPreset: (SimulatedMovementPreset) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-
-    DisposableEffect(uiState.cameraPermissionGranted, uiState.settings.useFrontCamera, uiState.settings.captureQuality) {
-        onDispose { onStopCamera() }
-    }
 
     if (isLandscape) {
         Row(
@@ -81,18 +91,21 @@ fun CaptureStudioScreen(
             ViewportPanel(
                 uiState = uiState,
                 onRequestCameraPermission = onRequestCameraPermission,
-                onBindTextureView = onBindTextureView,
-                onSwitchCamera = onSwitchCamera,
+                onBindPreviewView = onBindPreviewView,
+                onStopCamera = onStopCamera,
+                onSelectModelChoice = onSelectModelChoice,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
             )
             LandscapeInstrumentSidePanel(
                 uiState = uiState,
+                onSwitchCamera = onSwitchCamera,
+                onSelectModelChoice = onSelectModelChoice,
                 onToggleRecording = onToggleRecording,
                 onSelectPreset = onSelectPreset,
                 modifier = Modifier
-                    .width(268.dp)
+                    .width(292.dp)
                     .fillMaxHeight()
             )
         }
@@ -102,12 +115,17 @@ fun CaptureStudioScreen(
                 .fillMaxSize()
                 .background(KineticPalette.ObsidianSlate)
         ) {
-            TopTelemetryStrip(uiState = uiState, onSwitchCamera = onSwitchCamera)
+            TopTelemetryStrip(
+                uiState = uiState,
+                onSwitchCamera = onSwitchCamera,
+                onSelectModelChoice = onSelectModelChoice
+            )
             ViewportPanel(
                 uiState = uiState,
                 onRequestCameraPermission = onRequestCameraPermission,
-                onBindTextureView = onBindTextureView,
-                onSwitchCamera = onSwitchCamera,
+                onBindPreviewView = onBindPreviewView,
+                onStopCamera = onStopCamera,
+                onSelectModelChoice = onSelectModelChoice,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
@@ -124,49 +142,105 @@ fun CaptureStudioScreen(
 @Composable
 private fun TopTelemetryStrip(
     uiState: MocapUiState,
-    onSwitchCamera: () -> Unit
+    onSwitchCamera: () -> Unit,
+    onSelectModelChoice: (PoseModelChoice) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(KineticPalette.GoniometerPanel)
+            .border(1.dp, KineticPalette.PanelHairline)
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "KineticCap",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = KineticPalette.CalibrationChalk
+                )
+                Text(
+                    text = uiState.telemetry.activeDelegateName,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = KineticPalette.MutedSteel
+                )
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TelemetryPill(
+                    value = String.format(Locale.US, "%.1f fps", uiState.telemetry.currentFps),
+                    accent = KineticPalette.TrackingLocked
+                )
+                TelemetryPill(
+                    value = String.format(Locale.US, "%.1f ms", uiState.telemetry.totalPipelineMs),
+                    accent = KineticPalette.SagittalTeal
+                )
+                IconButton(
+                    onClick = onSwitchCamera,
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Cameraswitch,
+                        contentDescription = "Switch front and rear camera",
+                        tint = KineticPalette.CalibrationChalk
+                    )
+                }
+            }
+        }
+
+        QuickEngineSelectorRow(
+            activeModel = uiState.settings.modelChoice,
+            onSelectModelChoice = onSelectModelChoice
+        )
+    }
+}
+
+@Composable
+private fun QuickEngineSelectorRow(
+    activeModel: PoseModelChoice,
+    onSelectModelChoice: (PoseModelChoice) -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(KineticPalette.GoniometerPanel)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column {
-            Text(
-                text = "KineticCap",
-                style = MaterialTheme.typography.titleMedium,
-                color = KineticPalette.CalibrationChalk
-            )
-            Text(
-                text = uiState.telemetry.activeDelegateName,
-                style = MaterialTheme.typography.bodySmall,
-                color = KineticPalette.MutedSteel
-            )
-        }
-
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            TelemetryPill(
-                value = String.format(Locale.US, "%.1f fps", uiState.telemetry.currentFps),
-                accent = KineticPalette.TrackingLocked
-            )
-            TelemetryPill(
-                value = String.format(Locale.US, "%.1f ms", uiState.telemetry.totalPipelineMs),
-                accent = KineticPalette.SagittalTeal
-            )
-            IconButton(
-                onClick = onSwitchCamera,
-                modifier = Modifier.size(34.dp)
+        STUDIO_QUICK_MODELS.forEach { choice ->
+            val selected = activeModel == choice ||
+                (choice == PoseModelChoice.MEDIAPIPE_FULL && activeModel == PoseModelChoice.MEDIAPIPE_HEAVY)
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(
+                        if (selected) KineticPalette.SagittalTeal.copy(alpha = 0.22f)
+                        else KineticPalette.ElevatedInstrument
+                    )
+                    .border(
+                        width = 1.dp,
+                        color = if (selected) KineticPalette.SagittalTeal else KineticPalette.PanelHairline,
+                        shape = RoundedCornerShape(6.dp)
+                    )
+                    .clickable { onSelectModelChoice(choice) }
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Default.Cameraswitch,
-                    contentDescription = "Switch front and rear camera",
-                    tint = KineticPalette.CalibrationChalk
+                Text(
+                    text = if (choice == PoseModelChoice.MEDIAPIPE_FULL && activeModel == PoseModelChoice.MEDIAPIPE_HEAVY) {
+                        activeModel.shortBadge
+                    } else {
+                        choice.shortBadge
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (selected) KineticPalette.CalibrationChalk else KineticPalette.MutedSteel
                 )
             }
         }
@@ -192,29 +266,43 @@ private fun TelemetryPill(value: String, accent: androidx.compose.ui.graphics.Co
 private fun ViewportPanel(
     uiState: MocapUiState,
     onRequestCameraPermission: () -> Unit,
-    onBindTextureView: (TextureView) -> Unit,
-    onSwitchCamera: () -> Unit,
+    onBindPreviewView: (LifecycleOwner, PreviewView) -> Unit,
+    onStopCamera: (PreviewView) -> Unit,
+    onSelectModelChoice: (PoseModelChoice) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val useCameraFeed = uiState.cameraPermissionGranted &&
         uiState.settings.modelChoice != PoseModelChoice.BIOMECH_SIMULATOR
 
     Box(
         modifier = modifier
+            .clipToBounds()
             .background(KineticPalette.ObsidianSlate)
     ) {
         if (useCameraFeed) {
-            val textureView = remember(uiState.settings.useFrontCamera, uiState.settings.captureQuality) {
-                TextureView(context)
+            key(uiState.settings.useFrontCamera, uiState.settings.captureQuality) {
+                val previewView = remember {
+                    PreviewView(context).apply {
+                        implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                        scaleType = PreviewView.ScaleType.FILL_CENTER
+                        clipChildren = true
+                        outlineProvider = android.view.ViewOutlineProvider.BOUNDS
+                        clipToOutline = true
+                    }
+                }
+                DisposableEffect(lifecycleOwner, previewView) {
+                    onBindPreviewView(lifecycleOwner, previewView)
+                    onDispose { onStopCamera(previewView) }
+                }
+                AndroidView(
+                    factory = { previewView },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clipToBounds()
+                )
             }
-            AndroidView(
-                factory = {
-                    onBindTextureView(textureView)
-                    textureView
-                },
-                modifier = Modifier.fillMaxSize()
-            )
         }
 
         PoseGoniometerCanvas(
@@ -224,8 +312,51 @@ private fun ViewportPanel(
             showGoniometerArcs = uiState.settings.showGoniometerArcs,
             show43Markers = uiState.settings.show43DenseMarkers,
             showBackdropGrid = !useCameraFeed,
+            mirrorHorizontally = uiState.isLiveMirrored,
             modifier = Modifier.fillMaxSize()
         )
+
+        // Quiet optical framing prompt when live neural camera sees no human subject yet
+        val hasTrackedPose = (uiState.liveFrame?.landmarks?.size ?: 0) >= 33
+        if (useCameraFeed && !hasTrackedPose) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 28.dp)
+                    .background(KineticPalette.ObsidianSlate.copy(alpha = 0.84f), RoundedCornerShape(10.dp))
+                    .border(1.dp, KineticPalette.PanelHairline, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Frame subject head-to-toe (2–3 m)",
+                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                    color = KineticPalette.CalibrationChalk,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = "${uiState.settings.modelChoice.shortBadge} is active on live camera. Step into view or preview the kinematic reference twin.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = KineticPalette.MutedSteel,
+                    textAlign = TextAlign.Center
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(KineticPalette.ElevatedInstrument)
+                        .border(1.dp, KineticPalette.SagittalTeal, RoundedCornerShape(6.dp))
+                        .clickable { onSelectModelChoice(PoseModelChoice.BIOMECH_SIMULATOR) }
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = "Preview Reference Twin",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = KineticPalette.SagittalTeal
+                    )
+                }
+            }
+        }
 
         // Top-left live recording indicator or camera permission prompt
         Column(
@@ -302,12 +433,59 @@ private fun ViewportPanel(
 }
 
 @Composable
+private fun MovementPresetStrip(
+    activePreset: SimulatedMovementPreset,
+    isTwinMode: Boolean,
+    onSelectPreset: (SimulatedMovementPreset) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = if (isTwinMode) "Twin motion:" else "Trial tag:",
+            style = MaterialTheme.typography.bodySmall,
+            color = KineticPalette.MutedSteel,
+            modifier = Modifier.padding(end = 2.dp)
+        )
+        SimulatedMovementPreset.entries.forEach { preset ->
+            val selected = activePreset == preset
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(
+                        if (selected) KineticPalette.SagittalTeal.copy(alpha = 0.22f)
+                        else KineticPalette.ElevatedInstrument
+                    )
+                    .border(
+                        width = 1.dp,
+                        color = if (selected) KineticPalette.SagittalTeal else KineticPalette.PanelHairline,
+                        shape = RoundedCornerShape(6.dp)
+                    )
+                    .clickable { onSelectPreset(preset) }
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = preset.label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (selected) KineticPalette.CalibrationChalk else KineticPalette.MutedSteel
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun PortraitCaptureControlDock(
     uiState: MocapUiState,
     onToggleRecording: () -> Unit,
     onSelectPreset: (SimulatedMovementPreset) -> Unit
 ) {
     val angles = uiState.liveFrame?.jointAngles ?: JointAngles()
+    val isTwin = uiState.settings.modelChoice == PoseModelChoice.BIOMECH_SIMULATOR
 
     Column(
         modifier = Modifier
@@ -324,46 +502,19 @@ private fun PortraitCaptureControlDock(
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            BilateralReadoutCell("Knee flex", angles.kneeFlexionRight, angles.kneeFlexionLeft)
-            BilateralReadoutCell("Hip flex", angles.hipFlexionRight, angles.hipFlexionLeft)
-            BilateralReadoutCell("Ankle dorsi", angles.ankleDorsiflexionRight, angles.ankleDorsiflexionLeft)
-            BilateralReadoutCell("Elbow flex", angles.elbowFlexionRight, angles.elbowFlexionLeft)
-            SingleReadoutCell("Trunk lean", -angles.trunkTiltSagittal)
-            SingleReadoutCell("Symmetry", angles.kneeSymmetryIndex, unit = "%")
+            BilateralReadoutCell("Knee flex", angles.kneeFlexionRight, angles.kneeFlexionLeft, Modifier.widthIn(min = 104.dp))
+            BilateralReadoutCell("Hip flex", angles.hipFlexionRight, angles.hipFlexionLeft, Modifier.widthIn(min = 104.dp))
+            BilateralReadoutCell("Ankle dorsi", angles.ankleDorsiflexionRight, angles.ankleDorsiflexionLeft, Modifier.widthIn(min = 104.dp))
+            BilateralReadoutCell("Elbow flex", angles.elbowFlexionRight, angles.elbowFlexionLeft, Modifier.widthIn(min = 104.dp))
+            SingleReadoutCell("Trunk lean", -angles.trunkTiltSagittal, modifier = Modifier.widthIn(min = 84.dp))
+            SingleReadoutCell("Symmetry", angles.kneeSymmetryIndex, unit = "%", modifier = Modifier.widthIn(min = 84.dp))
         }
 
-        // Movement activity / reference preset strip
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            SimulatedMovementPreset.entries.forEach { preset ->
-                val selected = uiState.activePreset == preset
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(
-                            if (selected) KineticPalette.SagittalTeal.copy(alpha = 0.22f)
-                            else KineticPalette.ElevatedInstrument
-                        )
-                        .border(
-                            width = 1.dp,
-                            color = if (selected) KineticPalette.SagittalTeal else KineticPalette.PanelHairline,
-                            shape = RoundedCornerShape(6.dp)
-                        )
-                        .clickable { onSelectPreset(preset) }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        text = preset.label,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (selected) KineticPalette.CalibrationChalk else KineticPalette.MutedSteel
-                    )
-                }
-            }
-        }
+        MovementPresetStrip(
+            activePreset = uiState.activePreset,
+            isTwinMode = isTwin,
+            onSelectPreset = onSelectPreset
+        )
 
         // Primary Record Trigger Row
         Row(
@@ -396,7 +547,10 @@ private fun PortraitCaptureControlDock(
                 val confPct = (uiState.liveFrame?.meanConfidence ?: 0f) * 100f
                 Text(
                     text = String.format(Locale.US, "Confidence %.0f%%", confPct),
-                    style = TabularTelemetryStyle.copy(fontSize = 13.sp, color = KineticPalette.TrackingLocked)
+                    style = TabularTelemetryStyle.copy(
+                        fontSize = 13.sp,
+                        color = if (confPct >= 30f) KineticPalette.TrackingLocked else KineticPalette.MutedSteel
+                    )
                 )
                 Text(
                     text = "${uiState.liveFrame?.openCapMarkers43?.size ?: 0} markers active",
@@ -411,11 +565,14 @@ private fun PortraitCaptureControlDock(
 @Composable
 private fun LandscapeInstrumentSidePanel(
     uiState: MocapUiState,
+    onSwitchCamera: () -> Unit,
+    onSelectModelChoice: (PoseModelChoice) -> Unit,
     onToggleRecording: () -> Unit,
     onSelectPreset: (SimulatedMovementPreset) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val angles = uiState.liveFrame?.jointAngles ?: JointAngles()
+    val isTwin = uiState.settings.modelChoice == PoseModelChoice.BIOMECH_SIMULATOR
 
     Column(
         modifier = modifier
@@ -423,11 +580,12 @@ private fun LandscapeInstrumentSidePanel(
             .border(1.dp, KineticPalette.PanelHairline)
             .padding(12.dp)
             .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             TelemetryPill(
                 value = String.format(Locale.US, "%.1f fps", uiState.telemetry.currentFps),
@@ -437,7 +595,28 @@ private fun LandscapeInstrumentSidePanel(
                 value = String.format(Locale.US, "%.1f ms", uiState.telemetry.totalPipelineMs),
                 accent = KineticPalette.SagittalTeal
             )
+            IconButton(
+                onClick = onSwitchCamera,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Cameraswitch,
+                    contentDescription = "Switch front and rear camera",
+                    tint = KineticPalette.CalibrationChalk
+                )
+            }
         }
+
+        QuickEngineSelectorRow(
+            activeModel = uiState.settings.modelChoice,
+            onSelectModelChoice = onSelectModelChoice
+        )
+
+        MovementPresetStrip(
+            activePreset = uiState.activePreset,
+            isTwinMode = isTwin,
+            onSelectPreset = onSelectPreset
+        )
 
         BilateralReadoutCell("Knee flexion", angles.kneeFlexionRight, angles.kneeFlexionLeft, Modifier.fillMaxWidth())
         BilateralReadoutCell("Hip flexion", angles.hipFlexionRight, angles.hipFlexionLeft, Modifier.fillMaxWidth())
@@ -452,7 +631,7 @@ private fun LandscapeInstrumentSidePanel(
             SingleReadoutCell("Symmetry", angles.kneeSymmetryIndex, unit = "%", modifier = Modifier.weight(1f))
         }
 
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(2.dp))
         Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             RecordTriggerButton(isRecording = uiState.isRecording, onClick = onToggleRecording)
         }
@@ -480,16 +659,19 @@ private fun BilateralReadoutCell(
         )
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
-                text = String.format(Locale.US, "R %.0f°", rightDeg),
+                text = String.format(Locale.US, "R %.0f°", cleanZeroDeg(rightDeg)),
                 style = TabularTelemetryStyle.copy(fontSize = 14.sp, color = KineticPalette.SagittalTeal)
             )
             Text(
-                text = String.format(Locale.US, "L %.0f°", leftDeg),
+                text = String.format(Locale.US, "L %.0f°", cleanZeroDeg(leftDeg)),
                 style = TabularTelemetryStyle.copy(fontSize = 14.sp, color = KineticPalette.ContralateralAmber)
             )
         }
     }
 }
+
+private fun cleanZeroDeg(v: Float): Float =
+    if (!v.isFinite() || kotlin.math.abs(v) < 0.49f) 0f else v
 
 @Composable
 private fun SingleReadoutCell(
@@ -511,7 +693,7 @@ private fun SingleReadoutCell(
             color = KineticPalette.MutedSteel
         )
         Text(
-            text = String.format(Locale.US, "%.0f%s", value, unit),
+            text = String.format(Locale.US, "%.0f%s", cleanZeroDeg(value), unit),
             style = TabularTelemetryStyle.copy(fontSize = 14.sp)
         )
     }

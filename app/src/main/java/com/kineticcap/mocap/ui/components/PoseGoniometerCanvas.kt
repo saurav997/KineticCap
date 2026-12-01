@@ -1,8 +1,12 @@
 package com.kineticcap.mocap.ui.components
 
+import android.graphics.Paint
+import android.graphics.Typeface
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -10,6 +14,8 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import com.kineticcap.mocap.camera.ViewportCoordinateMapper
 import com.kineticcap.mocap.domain.model.BodyLandmarkIndex
@@ -17,13 +23,17 @@ import com.kineticcap.mocap.domain.model.BodySide
 import com.kineticcap.mocap.domain.model.PoseFrame
 import com.kineticcap.mocap.domain.model.SkeletonTopology
 import com.kineticcap.mocap.ui.theme.KineticPalette
+import java.util.Locale
 import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.min
+import kotlin.math.sin
 
 /**
  * Signature visual component: Live Anatomical Goniometer Overlay.
  * Renders confidence-weighted bilateral skeletal segments (Teal Right, Amber Left, Chalk Axial),
- * translucent joint-angle sector arcs at knees, hips, and elbows, and a Center-of-Mass plumb crosshair.
+ * axial lumbar-cervical spine & cranial reference, translucent joint-angle sector arcs with
+ * direct degree callouts, and a Center-of-Mass plumb crosshair.
  */
 @Composable
 fun PoseGoniometerCanvas(
@@ -33,8 +43,16 @@ fun PoseGoniometerCanvas(
     showGoniometerArcs: Boolean,
     show43Markers: Boolean,
     showBackdropGrid: Boolean,
+    mirrorHorizontally: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    val labelPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            fontFeatureSettings = "tnum"
+        }
+    }
+
     Canvas(modifier = modifier) {
         val cw = size.width
         val ch = size.height
@@ -57,17 +75,27 @@ fun PoseGoniometerCanvas(
                 frameHeight = sourceHeight.coerceAtLeast(1),
                 canvasWidth = cw,
                 canvasHeight = ch,
-                mirrorHorizontally = false
+                mirrorHorizontally = mirrorHorizontally
             )
         }
 
         // 1. Center-of-Mass vertical gravity plumb line & ground crosshair
         val lHipPx = mapped[BodyLandmarkIndex.LEFT_HIP.id]
         val rHipPx = mapped[BodyLandmarkIndex.RIGHT_HIP.id]
+        val lShPx = mapped[BodyLandmarkIndex.LEFT_SHOULDER.id]
+        val rShPx = mapped[BodyLandmarkIndex.RIGHT_SHOULDER.id]
         val lAnkPx = mapped[BodyLandmarkIndex.LEFT_ANKLE.id]
         val rAnkPx = mapped[BodyLandmarkIndex.RIGHT_ANKLE.id]
+        val nosePx = mapped[BodyLandmarkIndex.NOSE.id]
+        val lEarPx = mapped[BodyLandmarkIndex.LEFT_EAR.id]
+        val rEarPx = mapped[BodyLandmarkIndex.RIGHT_EAR.id]
+
         val midHipX = (lHipPx.xPx + rHipPx.xPx) * 0.5f
         val midHipY = (lHipPx.yPx + rHipPx.yPx) * 0.5f
+        val midShX = (lShPx.xPx + rShPx.xPx) * 0.5f
+        val midShY = (lShPx.yPx + rShPx.yPx) * 0.5f
+        val headCenterX = (lEarPx.xPx + rEarPx.xPx) * 0.5f
+        val headCenterY = (lEarPx.yPx + rEarPx.yPx) * 0.5f
         val floorY = maxOf(lAnkPx.yPx, rAnkPx.yPx) + 12.dp.toPx()
 
         drawLine(
@@ -80,11 +108,50 @@ fun PoseGoniometerCanvas(
         val crossR = 6.dp.toPx()
         val clampFloorY = floorY.coerceAtMost(ch - 8f)
         drawLine(
-            color = KineticPalette.TrackingLocked.copy(alpha = 0.75f),
+            color = KineticPalette.TrackingLocked.copy(alpha = 0.80f),
             start = Offset(midHipX - crossR, clampFloorY),
             end = Offset(midHipX + crossR, clampFloorY),
             strokeWidth = 1.8.dp.toPx()
         )
+
+        // 1b. Axial Spine & Cervical-Cranial Reference Axis (pelvis -> C7/mid-shoulder -> cranium -> nose)
+        val torsoConf = min(
+            landmarks[BodyLandmarkIndex.LEFT_SHOULDER.id].confidence,
+            landmarks[BodyLandmarkIndex.LEFT_HIP.id].confidence
+        )
+        if (torsoConf >= 0.2f) {
+            drawLine(
+                color = KineticPalette.CalibrationChalk.copy(alpha = 0.42f),
+                start = Offset(midHipX, midHipY),
+                end = Offset(midShX, midShY),
+                strokeWidth = 2.0.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+            if (landmarks[BodyLandmarkIndex.NOSE.id].confidence >= 0.2f) {
+                drawLine(
+                    color = KineticPalette.CalibrationChalk.copy(alpha = 0.55f),
+                    start = Offset(midShX, midShY),
+                    end = Offset(headCenterX, headCenterY),
+                    strokeWidth = 2.2.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = KineticPalette.CalibrationChalk.copy(alpha = 0.45f),
+                    start = Offset(headCenterX, headCenterY),
+                    end = Offset(nosePx.xPx, nosePx.yPx),
+                    strokeWidth = 1.6.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+                val craniumR = (kotlin.math.abs(midShY - headCenterY) * 0.42f)
+                    .coerceIn(7.dp.toPx(), 20.dp.toPx())
+                drawCircle(
+                    color = KineticPalette.CalibrationChalk.copy(alpha = 0.28f),
+                    radius = craniumR,
+                    center = Offset(headCenterX, headCenterY),
+                    style = Stroke(width = 1.4.dp.toPx())
+                )
+            }
+        }
 
         // 2. Translucent Joint Goniometer Sector Arcs (Knee, Hip, Elbow)
         if (showGoniometerArcs) {
@@ -161,7 +228,7 @@ fun PoseGoniometerCanvas(
             )
         }
 
-        // 4. Primary Anatomical Joint Nodes (skip minor face points 1..10 for surgical visual clarity)
+        // 4. Primary Anatomical Joint Nodes
         val majorJointIds = intArrayOf(0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32)
         val nodeOuterR = 4.6.dp.toPx()
         val nodeInnerR = 2.4.dp.toPx()
@@ -193,12 +260,33 @@ fun PoseGoniometerCanvas(
             )
         }
 
+        // 4b. Direct Goniometer Degree Callouts at Bilateral Knees
+        if (showGoniometerArcs && min(cw, ch) >= 180.dp.toPx()) {
+            labelPaint.textSize = 11.5.dp.toPx()
+            val rKneePt = mapped[BodyLandmarkIndex.RIGHT_KNEE.id]
+            val lKneePt = mapped[BodyLandmarkIndex.LEFT_KNEE.id]
+            if (landmarks[BodyLandmarkIndex.RIGHT_KNEE.id].confidence >= 0.3f) {
+                drawAngleCalloutTag(
+                    text = String.format(Locale.US, "R %.0f°", frame.jointAngles.kneeFlexionRight),
+                    anchorX = (rKneePt.xPx + 14.dp.toPx()).coerceIn(8f, cw - 52.dp.toPx()),
+                    anchorY = rKneePt.yPx - 6.dp.toPx(),
+                    accent = KineticPalette.SagittalTeal,
+                    paint = labelPaint
+                )
+            }
+            if (landmarks[BodyLandmarkIndex.LEFT_KNEE.id].confidence >= 0.3f) {
+                drawAngleCalloutTag(
+                    text = String.format(Locale.US, "L %.0f°", frame.jointAngles.kneeFlexionLeft),
+                    anchorX = (lKneePt.xPx - 52.dp.toPx()).coerceIn(8f, cw - 52.dp.toPx()),
+                    anchorY = lKneePt.yPx - 6.dp.toPx(),
+                    accent = KineticPalette.ContralateralAmber,
+                    paint = labelPaint
+                )
+            }
+        }
+
         // 5. Optional Dense 43-Marker Virtual Cloud Projection (for OpenCap marker inspection)
         if (show43Markers && frame.openCapMarkers43.isNotEmpty()) {
-            // Project 3D OpenCap markers relative to pelvis screen anchor
-            val lShPx = mapped[BodyLandmarkIndex.LEFT_SHOULDER.id]
-            val rShPx = mapped[BodyLandmarkIndex.RIGHT_SHOULDER.id]
-            val midShY = (lShPx.yPx + rShPx.yPx) * 0.5f
             val trunkWorldM = landmarks[BodyLandmarkIndex.LEFT_SHOULDER.id].worldVec()
                 .distanceTo(landmarks[BodyLandmarkIndex.LEFT_HIP.id].worldVec())
                 .coerceAtLeast(0.35f)
@@ -207,14 +295,15 @@ fun PoseGoniometerCanvas(
                 .lerp(frame.landmarks[BodyLandmarkIndex.RIGHT_HIP.id].worldVec(), 0.5f)
 
             val yaw = Math.toRadians(38.0)
-            val cosY = kotlin.math.cos(yaw).toFloat()
-            val sinY = kotlin.math.sin(yaw).toFloat()
+            val cosY = cos(yaw).toFloat()
+            val sinY = sin(yaw).toFloat()
+            val mirrorSign = if (mirrorHorizontally) -1f else 1f
 
             for (m in frame.openCapMarkers43) {
                 val dx = m.x - pelvisWorld.x
                 val dy = m.y - pelvisWorld.y
                 val dz = m.z - pelvisWorld.z
-                val sx = midHipX + (dz * cosY - dx * sinY) * pxPerMeter
+                val sx = midHipX + mirrorSign * (dz * cosY - dx * sinY) * pxPerMeter
                 val sy = midHipY - dy * pxPerMeter
                 if (sx in 0f..cw && sy in 0f..ch) {
                     drawCircle(
@@ -226,6 +315,42 @@ fun PoseGoniometerCanvas(
             }
         }
     }
+}
+
+private fun DrawScope.drawAngleCalloutTag(
+    text: String,
+    anchorX: Float,
+    anchorY: Float,
+    accent: Color,
+    paint: Paint
+) {
+    val padX = 5.dp.toPx()
+    val padY = 3.dp.toPx()
+    val textW = paint.measureText(text)
+    val boxW = textW + padX * 2f
+    val boxH = paint.textSize + padY * 2f
+    val topY = anchorY - boxH * 0.5f
+
+    drawRoundRect(
+        color = KineticPalette.ObsidianSlate.copy(alpha = 0.84f),
+        topLeft = Offset(anchorX, topY),
+        size = Size(boxW, boxH),
+        cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+    )
+    drawRoundRect(
+        color = accent.copy(alpha = 0.65f),
+        topLeft = Offset(anchorX, topY),
+        size = Size(boxW, boxH),
+        cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+        style = Stroke(width = 1.dp.toPx())
+    )
+    paint.color = accent.toArgb()
+    drawContext.canvas.nativeCanvas.drawText(
+        text,
+        anchorX + padX,
+        topY + boxH - padY - 2.dp.toPx(),
+        paint
+    )
 }
 
 private fun DrawScope.drawJointSectorArc(

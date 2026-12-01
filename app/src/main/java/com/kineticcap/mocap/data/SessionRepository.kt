@@ -12,6 +12,7 @@ import com.kineticcap.mocap.domain.model.PipelineSettings
 import com.kineticcap.mocap.domain.model.PoseFrame
 import com.kineticcap.mocap.domain.model.SimulatedMovementPreset
 import com.kineticcap.mocap.export.BvhExporter
+import com.kineticcap.mocap.export.CsvExporter
 import com.kineticcap.mocap.export.JsonSessionExporter
 import com.kineticcap.mocap.export.MotExporter
 import com.kineticcap.mocap.export.TrcExporter
@@ -20,15 +21,30 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.UUID
 
 enum class ExportFormat(val extension: String, val mimeType: String, val label: String, val description: String) {
     TRC("trc", "text/tab-separated-values", "OpenSim TRC (43 Markers)", "43 anatomical markers in meters for OpenSim Scale & IK"),
     MOT("mot", "text/plain", "OpenSim MOT (Joint Angles)", "25 rotational & pelvic coordinates in degrees (LaiUhlrich2022)"),
     BVH("bvh", "text/plain", "Biovision BVH (3D Rig)", "Hierarchical ZXY skeleton animation for Blender, Unity & Unreal"),
+    CSV("csv", "text/csv", "Clinical Kinematics CSV", "Tabular joint angles, CoM trajectory & symmetry for Excel/MATLAB/R"),
     JSON("json", "application/json", "KineticCap JSON v2", "Complete 33 landmarks, 43 markers, ISB angles & calibration metadata")
 }
+
+data class OfflineBackendResult(
+    val trcFile: File,
+    val motFile: File?,
+    val frameCount: Int,
+    val markerCount: Int,
+    val previewSnippet: String
+)
 
 class SessionRepository(private val context: Context) {
 
@@ -109,11 +125,7 @@ class SessionRepository(private val context: Context) {
         format: ExportFormat,
         butterworthCutoffHz: Float = 6.0f
     ): File = withContext(Dispatchers.IO) {
-        val safeSlug = session.title
-            .lowercase()
-            .replace(Regex("[^a-z0-9]+"), "_")
-            .trim('_')
-            .ifEmpty { session.id }
+        val safeSlug = sessionSlug(session)
         val fileName = "${safeSlug}_${session.id.take(6)}.${format.extension}"
         val outFile = File(exportsDir, fileName)
 
@@ -130,13 +142,101 @@ class SessionRepository(private val context: Context) {
                 applyButterworthFilter = true,
                 cutoffHz = butterworthCutoffHz
             )
-            ExportFormat.BVH -> BvhExporter.export(session)
+            ExportFormat.BVH -> BvhExporter.export(
+                session = session,
+                applyButterworthFilter = true,
+                cutoffHz = butterworthCutoffHz
+            )
+            ExportFormat.CSV -> CsvExporter.export(
+                session = session,
+                applyButterworthFilter = true,
+                cutoffHz = butterworthCutoffHz
+            )
             ExportFormat.JSON -> JsonSessionExporter.export(session, pretty = true)
         }
 
         outFile.writeText(content)
         outFile
     }
+
+    /**
+     * Sends a recorded `CaptureSession` to the user-configured self-hosted FastAPI / Pose2Sim
+     * biomechanics server (`POST /api/v1/process-monocular`) and saves the returned OpenSim `.trc`
+     * and `.mot` files locally.
+     */
+    suspend fun processSessionViaOfflineBackend(
+        session: CaptureSession,
+        serverBaseUrl: String,
+        butterworthCutoffHz: Float = 6.0f
+    ): OfflineBackendResult = withContext(Dispatchers.IO) {
+        val cleanBase = serverBaseUrl.trim().trimEnd('/')
+        require(cleanBase.startsWith("http://") || cleanBase.startsWith("https://")) {
+            "Backend endpoint must start with http:// or https://"
+        }
+
+        val sessionJsonElement = json.parseToJsonElement(json.encodeToString(session))
+        val requestBody = buildJsonObject {
+            put("cutoffHz", butterworthCutoffHz)
+            put("session", sessionJsonElement)
+        }.toString()
+
+        val endpoint = URL("$cleanBase/api/v1/process-monocular")
+        val conn = (endpoint.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 6_000
+            readTimeout = 15_000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        }
+
+        val responseText = try {
+            conn.outputStream.use { out ->
+                out.write(requestBody.toByteArray(Charsets.UTF_8))
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                throw IllegalStateException("Server HTTP $code: ${body.take(180)}")
+            }
+            body
+        } finally {
+            conn.disconnect()
+        }
+
+        val root = json.parseToJsonElement(responseText).jsonObject
+        val trcContent = root["trcContent"]?.jsonPrimitive?.content
+            ?: throw IllegalStateException("Backend response missing trcContent")
+        val motContent = root["motContent"]?.jsonPrimitive?.content
+        val frameCount = root["frameCount"]?.jsonPrimitive?.content?.toIntOrNull() ?: session.frameCount
+        val markerCount = root["markerCount"]?.jsonPrimitive?.content?.toIntOrNull() ?: 43
+
+        val safeSlug = sessionSlug(session)
+        val trcFile = File(exportsDir, "${safeSlug}_server_${session.id.take(6)}.trc").apply {
+            writeText(trcContent)
+        }
+        val motFile = motContent?.takeIf { it.isNotBlank() }?.let { mot ->
+            File(exportsDir, "${safeSlug}_server_${session.id.take(6)}.mot").apply {
+                writeText(mot)
+            }
+        }
+
+        val preview = trcContent.lineSequence().take(10).joinToString("\n")
+        OfflineBackendResult(
+            trcFile = trcFile,
+            motFile = motFile,
+            frameCount = frameCount,
+            markerCount = markerCount,
+            previewSnippet = preview
+        )
+    }
+
+    private fun sessionSlug(session: CaptureSession): String =
+        session.title
+            .lowercase()
+            .replace(Regex("[^a-z0-9]+"), "_")
+            .trim('_')
+            .ifEmpty { session.id }
 
     fun buildShareIntent(exportedFile: File, format: ExportFormat): Intent {
         val uri = FileProvider.getUriForFile(
@@ -147,7 +247,7 @@ class SessionRepository(private val context: Context) {
         return Intent(Intent.ACTION_SEND).apply {
             type = format.mimeType
             putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, "KineticCap Export — ${exportedFile.name}")
+            putExtra(Intent.EXTRA_SUBJECT, "KineticCap Export - ${exportedFile.name}")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }
@@ -195,7 +295,9 @@ class SessionRepository(private val context: Context) {
             modelName = "Kinematic Reference Twin",
             calibration = cal,
             summaryMetrics = JointAngleCalculator.summarizeSession(frames, fps),
-            frames = frames
+            frames = frames,
+            frameWidth = 480,
+            frameHeight = 640
         )
     }
 }

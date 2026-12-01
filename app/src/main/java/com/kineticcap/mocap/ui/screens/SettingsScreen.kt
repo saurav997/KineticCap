@@ -41,10 +41,12 @@ import java.util.Locale
 fun SettingsScreen(
     uiState: MocapUiState,
     onUpdateSettings: (PipelineSettings) -> Unit,
+    onUpdateAnthropometrics: (heightCm: Float, massKg: Float) -> Unit,
     onPickOnnxModelFile: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val s = uiState.settings
+    val cal = uiState.calibration
 
     Column(
         modifier = modifier
@@ -60,7 +62,44 @@ fun SettingsScreen(
             color = KineticPalette.CalibrationChalk
         )
 
-        // 1. Pose Estimator Model Selection
+        // Subject Anthropometrics Quick Control (synced with CalibrationProfile)
+        SettingsSectionCard(title = "Subject anthropometrics") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Subject standing height", style = MaterialTheme.typography.bodyMedium, color = KineticPalette.MutedSteel)
+                Text(
+                    String.format(Locale.US, "%.0f cm", cal.subjectHeightCm),
+                    style = TabularTelemetryStyle.copy(fontSize = 13.sp, color = KineticPalette.SagittalTeal)
+                )
+            }
+            Slider(
+                value = cal.subjectHeightCm,
+                onValueChange = { onUpdateAnthropometrics(it, cal.subjectMassKg) },
+                valueRange = 120f..215f,
+                colors = SliderDefaults.colors(thumbColor = KineticPalette.SagittalTeal, activeTrackColor = KineticPalette.SagittalTeal)
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Subject body mass", style = MaterialTheme.typography.bodyMedium, color = KineticPalette.MutedSteel)
+                Text(
+                    String.format(Locale.US, "%.0f kg", cal.subjectMassKg),
+                    style = TabularTelemetryStyle.copy(fontSize = 13.sp, color = KineticPalette.ContralateralAmber)
+                )
+            }
+            Slider(
+                value = cal.subjectMassKg,
+                onValueChange = { onUpdateAnthropometrics(cal.subjectHeightCm, it) },
+                valueRange = 35f..150f,
+                colors = SliderDefaults.colors(thumbColor = KineticPalette.ContralateralAmber, activeTrackColor = KineticPalette.ContralateralAmber)
+            )
+        }
+
+        // Pose Estimator Model Selection
         SettingsSectionCard(title = "On-device pose estimator") {
             PoseModelChoice.entries.forEach { choice ->
                 Row(
@@ -98,13 +137,13 @@ fun SettingsScreen(
                     .border(1.dp, KineticPalette.SagittalTeal, RoundedCornerShape(20.dp))
             ) {
                 Text(
-                    text = "Import local .onnx pose model (RTMPose / MoveNet)",
+                    text = "Import local .onnx or .task pose model",
                     color = KineticPalette.SagittalTeal
                 )
             }
         }
 
-        // 2. Hardware Acceleration & Camera Stream
+        // Hardware Acceleration & Camera Stream
         SettingsSectionCard(title = "Hardware acceleration & camera") {
             Text(
                 text = "Execution delegate",
@@ -158,7 +197,7 @@ fun SettingsScreen(
             }
         }
 
-        // 3. Signal Filtering, 43-Marker Enhancer & Overlay Controls
+        // Signal Filtering, 43-Marker Enhancer & Overlay Controls
         SettingsSectionCard(title = "Signal filtering & marker augmentation") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -216,10 +255,10 @@ fun SettingsScreen(
             )
         }
 
-        // 4. Optional Offline FastAPI / Pose2Sim Server
+        // Optional Offline FastAPI / Pose2Sim Server
         SettingsSectionCard(title = "Optional offline FastAPI / Pose2Sim server") {
             Text(
-                text = "Used only when explicitly sending recorded sessions to your local desktop OpenSim/Pose2Sim service. All default processing runs strictly on-device.",
+                text = "Used only when explicitly sending recorded sessions from the Sessions screen to your local desktop OpenSim/Pose2Sim service (use http://127.0.0.1:8000 with `adb reverse tcp:8000 tcp:8000` over USB, or your PC LAN IP). All default processing runs strictly on-device.",
                 style = MaterialTheme.typography.bodySmall,
                 color = KineticPalette.MutedSteel
             )

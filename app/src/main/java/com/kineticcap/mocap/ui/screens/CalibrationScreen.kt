@@ -1,5 +1,6 @@
 package com.kineticcap.mocap.ui.screens
 
+import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -20,10 +21,20 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.kineticcap.mocap.domain.model.PoseModelChoice
 import com.kineticcap.mocap.ui.MocapUiState
 import com.kineticcap.mocap.ui.components.PoseGoniometerCanvas
 import com.kineticcap.mocap.ui.theme.KineticPalette
@@ -34,12 +45,19 @@ import kotlin.math.abs
 @Composable
 fun CalibrationScreen(
     uiState: MocapUiState,
+    onRequestCameraPermission: () -> Unit,
+    onBindPreviewView: (LifecycleOwner, PreviewView) -> Unit,
+    onStopCamera: (PreviewView) -> Unit,
     onUpdateAnthropometrics: (heightCm: Float, massKg: Float) -> Unit,
     onRunNeutralCalibration: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val cal = uiState.calibration
     val isPhoneLevel = abs(cal.cameraPitchDeg) < 8f && abs(cal.cameraRollDeg) < 5f
+    val useCameraFeed = uiState.cameraPermissionGranted &&
+        uiState.settings.modelChoice != PoseModelChoice.BIOMECH_SIMULATOR
 
     Column(
         modifier = modifier
@@ -165,7 +183,7 @@ fun CalibrationScreen(
             }
         }
 
-        // Step 3: Neutral Standing Pose Capture
+        // Step 3: Neutral Standing Pose Capture (with live camera feed when granted!)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -188,19 +206,56 @@ fun CalibrationScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(210.dp)
-                    .background(KineticPalette.ObsidianSlate, RoundedCornerShape(8.dp))
+                    .height(228.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clipToBounds()
+                    .background(KineticPalette.ObsidianSlate)
                     .border(1.dp, KineticPalette.PanelHairline, RoundedCornerShape(8.dp))
             ) {
+                if (useCameraFeed) {
+                    key(uiState.settings.useFrontCamera, uiState.settings.captureQuality) {
+                        val previewView = remember {
+                            PreviewView(context).apply {
+                                implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                                scaleType = PreviewView.ScaleType.FILL_CENTER
+                                clipChildren = true
+                                outlineProvider = android.view.ViewOutlineProvider.BOUNDS
+                                clipToOutline = true
+                            }
+                        }
+                        DisposableEffect(lifecycleOwner, previewView) {
+                            onBindPreviewView(lifecycleOwner, previewView)
+                            onDispose { onStopCamera(previewView) }
+                        }
+                        AndroidView(
+                            factory = { previewView },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+
                 PoseGoniometerCanvas(
                     poseFrame = uiState.liveFrame,
                     sourceWidth = uiState.liveFrameWidth,
                     sourceHeight = uiState.liveFrameHeight,
                     showGoniometerArcs = true,
                     show43Markers = true,
-                    showBackdropGrid = true,
+                    showBackdropGrid = !useCameraFeed,
+                    mirrorHorizontally = uiState.isLiveMirrored,
                     modifier = Modifier.fillMaxSize()
                 )
+
+                if (!uiState.cameraPermissionGranted && uiState.settings.modelChoice != PoseModelChoice.BIOMECH_SIMULATOR) {
+                    Button(
+                        onClick = onRequestCameraPermission,
+                        colors = ButtonDefaults.buttonColors(containerColor = KineticPalette.SagittalTeal),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(8.dp)
+                    ) {
+                        Text("Enable camera for live calibration", color = KineticPalette.ObsidianSlate)
+                    }
+                }
 
                 if (uiState.isCalibratingCountdown) {
                     Box(

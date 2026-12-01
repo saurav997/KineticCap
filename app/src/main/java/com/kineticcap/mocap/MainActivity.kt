@@ -6,20 +6,24 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Analytics
@@ -67,6 +71,10 @@ private enum class AppDestination(val label: String, val icon: ImageVector) {
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(0xFF10161D.toInt()),
+            navigationBarStyle = SystemBarStyle.dark(0xFF18222D.toInt())
+        )
         super.onCreate(savedInstanceState)
         setContent {
             KineticCapTheme {
@@ -110,7 +118,12 @@ fun KineticCapRootApp(viewModel: MocapViewModel = viewModel()) {
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     Scaffold(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(KineticPalette.ObsidianSlate)
+            .windowInsetsPadding(WindowInsets.safeDrawing),
         containerColor = KineticPalette.ObsidianSlate,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
             if (!isLandscape) {
                 NavigationBar(
@@ -169,15 +182,19 @@ fun KineticCapRootApp(viewModel: MocapViewModel = viewModel()) {
                     AppDestination.CAPTURE -> CaptureStudioScreen(
                         uiState = uiState,
                         onRequestCameraPermission = { cameraPermLauncher.launch(Manifest.permission.CAMERA) },
-                        onBindTextureView = { viewModel.bindCameraPreview(it) },
-                        onStopCamera = { viewModel.stopCameraPreview() },
+                        onBindPreviewView = { owner, pv -> viewModel.bindCameraPreview(owner, pv) },
+                        onStopCamera = { viewModel.stopCameraPreview(it) },
                         onSwitchCamera = { viewModel.toggleCameraFacing() },
+                        onSelectModelChoice = { viewModel.selectModelChoice(it) },
                         onToggleRecording = { viewModel.toggleRecording() },
                         onSelectPreset = { viewModel.selectMovementPreset(it) }
                     )
 
                     AppDestination.CALIBRATE -> CalibrationScreen(
                         uiState = uiState,
+                        onRequestCameraPermission = { cameraPermLauncher.launch(Manifest.permission.CAMERA) },
+                        onBindPreviewView = { owner, pv -> viewModel.bindCameraPreview(owner, pv) },
+                        onStopCamera = { viewModel.stopCameraPreview(it) },
                         onUpdateAnthropometrics = { h, m -> viewModel.updateSubjectAnthropometrics(h, m) },
                         onRunNeutralCalibration = { viewModel.runGuidedNeutralCalibration() }
                     )
@@ -194,12 +211,20 @@ fun KineticCapRootApp(viewModel: MocapViewModel = viewModel()) {
                                     context.startActivity(Intent.createChooser(shareIntent, "Share ${format.label}"))
                                 }
                             }
+                        },
+                        onProcessViaBackend = { session ->
+                            viewModel.processSessionOnBackend(session) { shareIntent ->
+                                runCatching {
+                                    context.startActivity(Intent.createChooser(shareIntent, "Share server TRC"))
+                                }
+                            }
                         }
                     )
 
                     AppDestination.SETTINGS -> SettingsScreen(
                         uiState = uiState,
                         onUpdateSettings = { viewModel.updateSettings(it) },
+                        onUpdateAnthropometrics = { h, m -> viewModel.updateSubjectAnthropometrics(h, m) },
                         onPickOnnxModelFile = { onnxPickerLauncher.launch(arrayOf("*/*")) }
                     )
                 }

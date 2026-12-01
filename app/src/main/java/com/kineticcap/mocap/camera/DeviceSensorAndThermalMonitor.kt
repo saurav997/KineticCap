@@ -7,11 +7,15 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.Build
 import android.os.PowerManager
+import android.view.Surface
+import android.view.WindowManager
+import com.kineticcap.mocap.biomechanics.GravityAligner
 import com.kineticcap.mocap.domain.model.Vec3
 
 /**
  * Monitors:
- * 1) Hardware Gravity / Accelerometer sensor (`Vec3` in camera Y-up coordinates) for floor/vertical leveling
+ * 1) Hardware Gravity / Accelerometer sensor mapped into camera OpenSim coordinates
+ *    (`+X` anterior, `+Y` up, `+Z` subject right) across Portrait & Landscape rotations
  * 2) Android `PowerManager` thermal status for automatic multi-minute session thermal protection
  */
 class DeviceSensorAndThermalMonitor(
@@ -23,7 +27,11 @@ class DeviceSensorAndThermalMonitor(
     private val appContext = context.applicationContext
     private val sensorManager = appContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
     private val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    private val windowManager = appContext.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
     private var thermalListener: Any? = null
+
+    @Volatile
+    var isFrontCameraActive: Boolean = false
 
     private var smoothedGravity = Vec3(0f, -9.81f, 0f)
 
@@ -61,11 +69,32 @@ class DeviceSensorAndThermalMonitor(
     override fun onSensorChanged(event: SensorEvent?) {
         val values = event?.values ?: return
         if (values.size < 3) return
-        // Android phone sensor frame: +X right, +Y up along screen, +Z out of screen;
-        // acceleration due to gravity reads +9.81 on +Y when upright, so true gravity vector is -values
-        val rawG = Vec3(x = -values[0], y = -values[1], z = -values[2])
-        smoothedGravity = smoothedGravity.lerp(rawG, 0.18f)
+        val rawG = GravityAligner.mapDeviceSensorToCameraGravity(
+            sensorX = values[0],
+            sensorY = values[1],
+            sensorZ = values[2],
+            displayRotationDeg = getDisplayRotationDegrees(),
+            isFrontCamera = isFrontCameraActive
+        )
+        // Guard against flat-on-desk placement (>52° pitch) inverting upright camera-plane poses by 90°
+        val (pitchDeg, _) = GravityAligner.computeTiltAnglesDeg(rawG)
+        val clampedG = if (kotlin.math.abs(pitchDeg) > 52f) {
+            Vec3(x = rawG.x * 0.25f, y = -9.5f, z = rawG.z * 0.25f)
+        } else {
+            rawG
+        }
+        smoothedGravity = smoothedGravity.lerp(clampedG, 0.22f)
         onGravityUpdated(smoothedGravity)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getDisplayRotationDegrees(): Int {
+        return when (windowManager?.defaultDisplay?.rotation) {
+            Surface.ROTATION_90 -> 90
+            Surface.ROTATION_180 -> 180
+            Surface.ROTATION_270 -> 270
+            else -> 0
+        }
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit

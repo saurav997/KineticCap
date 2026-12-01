@@ -4,8 +4,9 @@ import android.app.Application
 import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
-import android.view.TextureView
+import androidx.camera.view.PreviewView
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.viewModelScope
 import com.kineticcap.mocap.biomechanics.GravityAligner
 import com.kineticcap.mocap.biomechanics.JointAngleCalculator
@@ -21,7 +22,6 @@ import com.kineticcap.mocap.domain.model.PipelineSettings
 import com.kineticcap.mocap.domain.model.PoseFrame
 import com.kineticcap.mocap.domain.model.PoseModelChoice
 import com.kineticcap.mocap.domain.model.SimulatedMovementPreset
-import com.kineticcap.mocap.domain.model.Vec3
 import com.kineticcap.mocap.ml.PosePipelineCoordinator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -33,6 +33,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
+import java.lang.ref.WeakReference
+import java.util.Locale
 import java.util.UUID
 
 data class MocapUiState(
@@ -41,6 +43,7 @@ data class MocapUiState(
     val liveFrame: PoseFrame? = null,
     val liveFrameWidth: Int = 480,
     val liveFrameHeight: Int = 640,
+    val isLiveMirrored: Boolean = false,
     val telemetry: PerformanceTelemetry = PerformanceTelemetry(),
     val cameraPermissionGranted: Boolean = false,
     val activePreset: SimulatedMovementPreset = SimulatedMovementPreset.DEEP_SQUAT,
@@ -54,6 +57,7 @@ data class MocapUiState(
     val selectedSession: CaptureSession? = null,
     val playbackFrameIndex: Int = 0,
     val isPlayingBack: Boolean = false,
+    val isProcessingBackend: Boolean = false,
     val lastExportPreviewTitle: String? = null,
     val lastExportPreviewSnippet: String? = null,
     val statusBannerMessage: String? = null
@@ -71,6 +75,8 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
     private val recordedBuffer = ArrayList<PoseFrame>(1800)
     private var recordingStartElapsedMs = 0L
     private var lastCameraFrameElapsedMs = 0L
+    private var boundPreviewViewRef: WeakReference<PreviewView>? = null
+    private var boundLifecycleRef: WeakReference<LifecycleOwner>? = null
 
     private var simTickerJob: Job? = null
     private var playbackJob: Job? = null
@@ -96,6 +102,7 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
     private val cameraController = CameraPoseController(
         context = appContext,
         onIntrinsicsAvailable = { intrinsics ->
+            sensorMonitor.isFrontCameraActive = intrinsics.isFrontFacing
             val updatedCal = _uiState.value.calibration.copy(
                 focalLengthMm = intrinsics.focalLengthMm,
                 sensorWidthMm = intrinsics.sensorWidthMm,
@@ -104,10 +111,15 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
             coordinator.updateCalibration(updatedCal)
             _uiState.update { it.copy(calibration = updatedCal) }
         },
-        onFrameAvailable = { rgba, w, h, tsMs, _ ->
+        onFrameAvailable = { rgba, w, h, tsMs, isMirrored ->
             lastCameraFrameElapsedMs = SystemClock.elapsedRealtime()
+            val neuralActive = coordinator.isNeuralEngineReady
             val output = coordinator.processFrame(rgba, w, h, tsMs) ?: return@CameraPoseController
-            publishProcessedFrame(output.first, output.second, w, h)
+            // Only mirror 2D overlay when landmarks actually came from the un-mirrored front camera frame
+            val effectiveW = if (neuralActive) w else 480
+            val effectiveH = if (neuralActive) h else 640
+            val effectiveMirrored = neuralActive && isMirrored
+            publishProcessedFrame(output.first, output.second, effectiveW, effectiveH, effectiveMirrored)
         }
     )
 
@@ -117,7 +129,7 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
             val loadedSettings = repository.loadSettings()
             val loadedCal = repository.loadCalibration()
             val sessions = repository.loadAllSessions()
-            coordinator.configure(loadedSettings, loadedCal)
+            sensorMonitor.isFrontCameraActive = loadedSettings.useFrontCamera
             _uiState.update {
                 it.copy(
                     settings = loadedSettings,
@@ -125,6 +137,9 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
                     sessions = sessions,
                     selectedSession = sessions.firstOrNull()
                 )
+            }
+            kotlinx.coroutines.withContext(Dispatchers.Default) {
+                coordinator.configure(loadedSettings, loadedCal)
             }
             startFallbackOrTwinTicker()
         }
@@ -146,7 +161,7 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
                 if (!cameraStreaming) {
                     val result = coordinator.processFrame(null, 480, 640, now)
                     if (result != null) {
-                        publishProcessedFrame(result.first, result.second, 480, 640)
+                        publishProcessedFrame(result.first, result.second, 480, 640, isMirrored = false)
                     }
                 }
                 delay(33L)
@@ -158,16 +173,20 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
         frame: PoseFrame,
         telemetry: PerformanceTelemetry,
         frameWidth: Int,
-        frameHeight: Int
+        frameHeight: Int,
+        isMirrored: Boolean
     ) {
         var recElapsed = 0L
         var recCount = 0
         val recording = _uiState.value.isRecording
-        if (recording) {
+        if (recording && frame.landmarks.size >= 33) {
             synchronized(recordedBuffer) {
                 recordedBuffer.add(frame)
                 recCount = recordedBuffer.size
             }
+            recElapsed = (SystemClock.elapsedRealtime() - recordingStartElapsedMs).coerceAtLeast(0L)
+        } else if (recording) {
+            synchronized(recordedBuffer) { recCount = recordedBuffer.size }
             recElapsed = (SystemClock.elapsedRealtime() - recordingStartElapsedMs).coerceAtLeast(0L)
         }
 
@@ -176,6 +195,7 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
                 liveFrame = frame,
                 liveFrameWidth = frameWidth,
                 liveFrameHeight = frameHeight,
+                isLiveMirrored = isMirrored,
                 telemetry = telemetry,
                 recordingElapsedMs = if (recording) recElapsed else 0L,
                 recordedFrameCount = if (recording) recCount else 0
@@ -185,25 +205,47 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onCameraPermissionResult(granted: Boolean) {
         _uiState.update { it.copy(cameraPermissionGranted = granted) }
+        if (granted) {
+            val owner = boundLifecycleRef?.get()
+            val pv = boundPreviewViewRef?.get()
+            if (owner != null && pv != null) {
+                bindCameraPreview(owner, pv)
+            }
+        }
     }
 
-    fun bindCameraPreview(textureView: TextureView) {
+    fun bindCameraPreview(lifecycleOwner: LifecycleOwner, previewView: PreviewView) {
+        boundLifecycleRef = WeakReference(lifecycleOwner)
+        boundPreviewViewRef = WeakReference(previewView)
         val state = _uiState.value
-        if (!state.cameraPermissionGranted) return
+        if (!state.cameraPermissionGranted || state.settings.modelChoice == PoseModelChoice.BIOMECH_SIMULATOR) return
+        sensorMonitor.isFrontCameraActive = state.settings.useFrontCamera
         cameraController.start(
-            textureView = textureView,
+            lifecycleOwner = lifecycleOwner,
+            previewView = previewView,
             quality = state.settings.captureQuality,
             frontCamera = state.settings.useFrontCamera
         )
     }
 
-    fun stopCameraPreview() {
-        cameraController.stop()
+    fun stopCameraPreview(releasingView: PreviewView? = null) {
+        val currentBound = boundPreviewViewRef?.get()
+        if (releasingView == null || currentBound == null || currentBound === releasingView) {
+            cameraController.stop()
+            if (releasingView != null && currentBound === releasingView) {
+                boundPreviewViewRef = null
+            }
+        }
     }
 
     fun toggleCameraFacing() {
         val updated = _uiState.value.settings.copy(useFrontCamera = !_uiState.value.settings.useFrontCamera)
         updateSettings(updated)
+    }
+
+    fun selectModelChoice(choice: PoseModelChoice) {
+        if (_uiState.value.settings.modelChoice == choice) return
+        updateSettings(_uiState.value.settings.copy(modelChoice = choice))
     }
 
     fun selectMovementPreset(preset: SimulatedMovementPreset) {
@@ -214,10 +256,6 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
                 selectedActivityTag = preset.label
             )
         }
-    }
-
-    fun selectActivityTag(tag: String) {
-        _uiState.update { it.copy(selectedActivityTag = tag) }
     }
 
     fun toggleRecording() {
@@ -244,6 +282,7 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
             recordedBuffer.clear()
         }
         val durationMs = (SystemClock.elapsedRealtime() - recordingStartElapsedMs).coerceAtLeast(100L)
+        val stateSnapshot = _uiState.value
         _uiState.update { it.copy(isRecording = false, recordingElapsedMs = 0L, recordedFrameCount = 0) }
 
         if (captured.size < 5) {
@@ -254,8 +293,8 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val fps = ((captured.size * 1000f) / durationMs).coerceIn(5f, 120f)
-        val tag = _uiState.value.selectedActivityTag
-        val sessionNumber = _uiState.value.sessions.size + 1
+        val tag = stateSnapshot.selectedActivityTag
+        val sessionNumber = stateSnapshot.sessions.size + 1
         val session = CaptureSession(
             id = UUID.randomUUID().toString(),
             title = "$tag #$sessionNumber",
@@ -264,10 +303,12 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
             durationMs = durationMs,
             fps = fps,
             frameCount = captured.size,
-            modelName = _uiState.value.settings.modelChoice.displayName,
-            calibration = _uiState.value.calibration,
+            modelName = stateSnapshot.settings.modelChoice.displayName,
+            calibration = stateSnapshot.calibration,
             summaryMetrics = JointAngleCalculator.summarizeSession(captured, fps),
-            frames = captured
+            frames = captured,
+            frameWidth = stateSnapshot.liveFrameWidth.coerceAtLeast(1),
+            frameHeight = stateSnapshot.liveFrameHeight.coerceAtLeast(1)
         )
 
         viewModelScope.launch {
@@ -278,7 +319,12 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
                     sessions = all,
                     selectedSession = session,
                     playbackFrameIndex = 0,
-                    statusBannerMessage = "Session saved (${captured.size} frames at ${String.format("%.1f", fps)} fps)"
+                    statusBannerMessage = String.format(
+                        Locale.US,
+                        "Session saved (%d frames at %.1f fps)",
+                        captured.size,
+                        fps
+                    )
                 )
             }
         }
@@ -296,14 +342,14 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Runs a 3-second guided standing neutral / T-pose capture, averaging landmarks
-     * to compute subject metric scaling and camera pitch/roll leveling.
+     * to compute subject metric scaling, neutral joint zeroing offsets, and camera leveling.
      */
     fun runGuidedNeutralCalibration() {
         if (_uiState.value.isCalibratingCountdown) return
         calibrationJob?.cancel()
         calibrationJob = viewModelScope.launch {
             val prevPreset = coordinator.activePreset
-            if (_uiState.value.settings.modelChoice == PoseModelChoice.BIOMECH_SIMULATOR) {
+            if (!coordinator.isNeuralEngineReady) {
                 coordinator.activePreset = SimulatedMovementPreset.T_POSE
             }
             for (sec in 3 downTo 1) {
@@ -329,7 +375,9 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             if (averagedLandmarks.size == 33) {
-                val neutralAngles = JointAngleCalculator.calculate(averagedLandmarks, currentCal)
+                // Evaluate raw uncalibrated standing angles to capture neutral joint offsets
+                val uncalibratedRef = currentCal.copy(isCalibrated = false)
+                val neutralAngles = JointAngleCalculator.calculate(averagedLandmarks, uncalibratedRef)
                 val calibrated = GravityAligner.calibrateNeutralPose(
                     openSimLandmarks = averagedLandmarks,
                     subjectHeightCm = currentCal.subjectHeightCm,
@@ -347,7 +395,11 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
                         calibration = calibrated,
                         isCalibratingCountdown = false,
                         calibrationCountdownSec = 0,
-                        statusBannerMessage = "Calibration saved (scale ${String.format("%.2f", calibrated.metricScaleFactor)}x)"
+                        statusBannerMessage = String.format(
+                            Locale.US,
+                            "Calibration saved (scale %.2fx)",
+                            calibrated.metricScaleFactor
+                        )
                     )
                 }
             } else {
@@ -387,26 +439,61 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateSettings(newSettings: PipelineSettings) {
-        coordinator.configure(newSettings, _uiState.value.calibration)
+        val prev = _uiState.value.settings
+        val cameraConfigChanged = prev.useFrontCamera != newSettings.useFrontCamera ||
+            prev.captureQuality != newSettings.captureQuality ||
+            (prev.modelChoice == PoseModelChoice.BIOMECH_SIMULATOR) != (newSettings.modelChoice == PoseModelChoice.BIOMECH_SIMULATOR)
+
+        sensorMonitor.isFrontCameraActive = newSettings.useFrontCamera
+        val calSnap = _uiState.value.calibration
         _uiState.update { it.copy(settings = newSettings) }
-        viewModelScope.launch { repository.saveSettings(newSettings) }
+        viewModelScope.launch(Dispatchers.Default) {
+            coordinator.configure(newSettings, calSnap)
+            repository.saveSettings(newSettings)
+        }
+
+        if (cameraConfigChanged) {
+            if (newSettings.modelChoice == PoseModelChoice.BIOMECH_SIMULATOR) {
+                cameraController.stop()
+            } else {
+                val owner = boundLifecycleRef?.get()
+                val pv = boundPreviewViewRef?.get()
+                if (owner != null && pv != null && _uiState.value.cameraPermissionGranted) {
+                    cameraController.start(
+                        lifecycleOwner = owner,
+                        previewView = pv,
+                        quality = newSettings.captureQuality,
+                        frontCamera = newSettings.useFrontCamera
+                    )
+                }
+            }
+        }
     }
 
     fun importOnnxModelUri(uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 val modelsDir = File(appContext.filesDir, "models").apply { mkdirs() }
-                val dest = File(modelsDir, "rtmpose_m_256x192.onnx")
+                val pathStr = uri.lastPathSegment?.lowercase().orEmpty()
+                val isTaskBundle = pathStr.endsWith(".task")
+                val destName = if (isTaskBundle) "pose_landmarker_heavy.task" else "rtmpose_m_256x192.onnx"
+                val targetChoice = if (isTaskBundle) PoseModelChoice.MEDIAPIPE_HEAVY else PoseModelChoice.ONNX_RTMPOSE_M
+                val dest = File(modelsDir, destName)
                 appContext.contentResolver.openInputStream(uri)?.use { input ->
                     dest.outputStream().use { output -> input.copyTo(output) }
                 }
-                val updated = _uiState.value.settings.copy(modelChoice = PoseModelChoice.ONNX_RTMPOSE_M)
+                val updated = _uiState.value.settings.copy(modelChoice = targetChoice)
                 coordinator.configure(updated, _uiState.value.calibration)
                 repository.saveSettings(updated)
+                val ready = coordinator.isNeuralEngineReady
                 _uiState.update {
                     it.copy(
                         settings = updated,
-                        statusBannerMessage = "Imported ONNX model (${dest.length() / 1024} KB)"
+                        statusBannerMessage = if (ready) {
+                            "Loaded ${targetChoice.shortBadge} model (${dest.length() / 1024} KB)"
+                        } else {
+                            "Copied file (${dest.length() / 1024} KB), but model graph failed validation"
+                        }
                     )
                 }
             }.onFailure { err ->
@@ -490,7 +577,7 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
                 val snippet = file.useLines { lines -> lines.take(12).joinToString("\n") }
                 _uiState.update {
                     it.copy(
-                        lastExportPreviewTitle = "${file.name} (${file.length() / 1024} KB)",
+                        lastExportPreviewTitle = "${file.name} (${maxOf(1L, file.length() / 1024)} KB)",
                         lastExportPreviewSnippet = snippet,
                         statusBannerMessage = "${format.label} exported to ${file.name}"
                     )
@@ -499,6 +586,40 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(statusBannerMessage = "Export failed: ${err.localizedMessage ?: "write error"}")
+                }
+            }
+        }
+    }
+
+    fun processSessionOnBackend(
+        session: CaptureSession,
+        onShareIntentReady: (Intent) -> Unit
+    ) {
+        if (_uiState.value.isProcessingBackend) return
+        val serverUrl = _uiState.value.settings.backendServerUrl
+        val cutoffHz = _uiState.value.settings.butterworthExportCutoffHz
+        _uiState.update { it.copy(isProcessingBackend = true, statusBannerMessage = null) }
+
+        viewModelScope.launch {
+            runCatching {
+                repository.processSessionViaOfflineBackend(session, serverUrl, cutoffHz)
+            }.onSuccess { result ->
+                _uiState.update {
+                    it.copy(
+                        isProcessingBackend = false,
+                        lastExportPreviewTitle = "${result.trcFile.name} (Server ${result.markerCount} markers, ${result.frameCount} frames)",
+                        lastExportPreviewSnippet = result.previewSnippet,
+                        statusBannerMessage = "Server processed ${result.trcFile.name}" +
+                            (result.motFile?.let { m -> " and ${m.name}" } ?: "")
+                    )
+                }
+                onShareIntentReady(repository.buildShareIntent(result.trcFile, ExportFormat.TRC))
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isProcessingBackend = false,
+                        statusBannerMessage = "Offline server unreachable at $serverUrl (${err.localizedMessage ?: "connection refused"})."
+                    )
                 }
             }
         }

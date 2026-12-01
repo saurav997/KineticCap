@@ -3,21 +3,25 @@ package com.kineticcap.mocap
 import com.kineticcap.mocap.biomechanics.GravityAligner
 import com.kineticcap.mocap.biomechanics.JointAngleCalculator
 import com.kineticcap.mocap.biomechanics.OpenCapMarkerAugmenter43
+import com.kineticcap.mocap.domain.model.BodyLandmarkIndex
 import com.kineticcap.mocap.domain.model.CalibrationProfile
 import com.kineticcap.mocap.domain.model.CaptureSession
 import com.kineticcap.mocap.domain.model.PoseFrame
 import com.kineticcap.mocap.domain.model.SimulatedMovementPreset
 import com.kineticcap.mocap.export.BvhExporter
+import com.kineticcap.mocap.export.CsvExporter
 import com.kineticcap.mocap.export.JsonSessionExporter
 import com.kineticcap.mocap.export.MotExporter
 import com.kineticcap.mocap.export.TrcExporter
 import com.kineticcap.mocap.ml.BiomechanicalReferenceSimulator
+import com.kineticcap.mocap.ml.NormalizedCropWindow
 import com.kineticcap.mocap.ml.OnnxRtmPoseEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.abs
 
 class ExportersAndOnnxPipelineTest {
 
@@ -51,7 +55,9 @@ class ExportersAndOnnxPipelineTest {
             modelName = "RTMPose-m (ONNX Runtime)",
             calibration = cal,
             summaryMetrics = JointAngleCalculator.summarizeSession(frames, fps),
-            frames = frames
+            frames = frames,
+            frameWidth = 640,
+            frameHeight = 480
         )
     }
 
@@ -67,7 +73,6 @@ class ExportersAndOnnxPipelineTest {
         assertTrue(lines[4].contains("X1\tY1\tZ1") && lines[4].contains("X43\tY43\tZ43"))
         assertFalse(trc.contains("NaN") || trc.contains("Infinity"))
 
-        // Each data row must have Frame# + Time + 43 * 3 = 131 tab-delimited columns
         for (rowIdx in 5 until lines.size) {
             val cols = lines[rowIdx].split('\t')
             assertEquals("Row $rowIdx column count", 2 + 43 * 3, cols.size)
@@ -85,7 +90,7 @@ class ExportersAndOnnxPipelineTest {
         assertEquals(1 + 20, afterHeader.size)
         val colHeaders = afterHeader[0].split('\t')
         assertEquals(26, colHeaders.size)
-        assertTrue(colHeaders.contains("knee_angle_r") && colHeaders.contains("hip_flexion_l"))
+        assertTrue(colHeaders.contains("knee_angle_r") && colHeaders.contains("lumbar_extension"))
 
         for (i in 1 until afterHeader.size) {
             val cols = afterHeader[i].split('\t')
@@ -95,7 +100,7 @@ class ExportersAndOnnxPipelineTest {
     }
 
     @Test
-    fun bvhAndJsonExportersProduceValidHierarchicalAndRoundTripOutputs() {
+    fun bvhCsvAndJsonExportersProduceValidOutputsAndRoundTrip() {
         val session = buildTestSession(frameCount = 15)
         val bvh = BvhExporter.export(session)
         assertTrue(bvh.contains("HIERARCHY") && bvh.contains("ROOT Hips") && bvh.contains("MOTION"))
@@ -106,10 +111,18 @@ class ExportersAndOnnxPipelineTest {
             assertEquals(BvhExporter.EXPECTED_CHANNEL_COUNT, tokens.size)
         }
 
+        val csv = CsvExporter.export(session)
+        val csvLines = csv.trimEnd().lines()
+        assertEquals(1 + 15, csvLines.size)
+        assertEquals(CsvExporter.HEADER_COLUMNS.size, csvLines.first().split(',').size)
+        assertEquals(CsvExporter.HEADER_COLUMNS.size, csvLines.last().split(',').size)
+
         val jsonText = JsonSessionExporter.export(session, pretty = false)
         val decoded = JsonSessionExporter.decode(jsonText)
         assertEquals("2.0", decoded.schemaVersion)
         assertEquals(session.id, decoded.session.id)
+        assertEquals(640, decoded.session.frameWidth)
+        assertEquals(480, decoded.session.frameHeight)
         assertEquals(15, decoded.session.frames.size)
         assertEquals(43, decoded.session.frames.first().openCapMarkers43.size)
     }
@@ -121,34 +134,126 @@ class ExportersAndOnnxPipelineTest {
     }
 
     @Test
-    fun onnxPreprocessingSimCcDecoderAndCoco17LifterProduce33ValidLandmarks() {
+    fun onnxBilinearLetterboxSimCcAndCoco17ChiralityProduceAnatomicallyValid3DKinematics() {
         val engine = OnnxRtmPoseEngine()
 
-        // 1. Verify CHW ImageNet normalization buffer kernel
-        val dummyRgba = IntArray(64 * 48) { 0xFF808080.toInt() }
-        val dstChw = FloatArray(3 * 256 * 192)
-        engine.preprocessBilinearNormalized(dummyRgba, 48, 64, dstChw, 192, 256)
-        assertTrue("Normalized CHW tensor must contain finite non-zero values", dstChw.all { it.isFinite() } && dstChw.any { it != 0f })
-
-        // 2. Verify RTMPose SimCC dual-axis Gaussian peak decoding -> 33 anatomical landmarks
-        val simX = Array(17) { k ->
-            FloatArray(384) { bin -> if (bin == 192 + (k % 3 - 1) * 20) 9.0f else 0.0f }
+        // 1. Verify true 4-tap bilinear interpolation (smooth monotone ramp, not staircase nearest-neighbor)
+        val gradW = 4
+        val gradH = 4
+        val gradRgba = IntArray(gradW * gradH) { idx ->
+            val x = idx % gradW
+            val gray = x * 80 // 0, 80, 160, 240
+            (0xFF shl 24) or (gray shl 16) or (gray shl 8) or gray
         }
-        val simY = Array(17) { k ->
-            val peakBin = (80 + k * 22).coerceIn(0, 511)
-            FloatArray(512) { bin -> if (bin == peakBin) 9.0f else 0.0f }
-        }
-        val decoded33 = engine.decodeSimCcLogits(simX, simY)
-        assertEquals(33, decoded33.size)
-        // k=0 (nose) has peak at 192 - 20 = 172; k=1 (left eye) has peak at 192 (0.50)
-        assertEquals(172f / 384f, decoded33[0].normX, 0.01f)
-        assertEquals(0.50f, decoded33[1].normX, 0.01f)
-        assertEquals(80f / 512f, decoded33[0].normY, 0.01f)
-        assertTrue(decoded33.all { it.worldVec().isFiniteVector() && it.confidence > 0.5f })
+        val dstChw = FloatArray(3 * 16 * 16)
+        engine.preprocessBilinearNormalized(gradRgba, gradW, gradH, dstChw, 16, 16)
+        val midRow = (8 * 16 until 9 * 16).map { dstChw[it] }
+        val distinctValues = midRow.map { (it * 1000).toInt() }.distinct().size
+        assertTrue("True bilinear upsampling of 4px gradient to 16px must yield >8 distinct values, got $distinctValues", distinctValues > 8)
 
-        // 3. Verify staged ONNX test graph artifact integrity when generated locally
-        javaClass.classLoader?.getResourceAsStream("models/tiny_rtmpose_simcc.onnx")?.use { stream ->
-            val modelBytes = stream.readBytes()
+        // 2. Verify 16:9 letterbox & zoomed person-ROI coordinate round-trip un-mapping
+        val letterbox16x9 = engine.computeFullFrameLetterboxWindow(srcW = 1280, srcH = 720, dstW = 192, dstH = 256)
+        assertEquals(0.5f, letterbox16x9.mapCropNormToFrameNormX(0.5f), 1e-4f)
+        assertEquals(0.5f, letterbox16x9.mapCropNormToFrameNormY(0.5f), 1e-4f)
+
+        val zoomedRoi = NormalizedCropWindow(centerX = 0.62f, centerY = 0.48f, widthNorm = 0.40f, heightNorm = 0.55f)
+        val simX = Array(17) { FloatArray(384) { bin -> if (bin == 192) 10f else 0f } }
+        val simY = Array(17) { FloatArray(512) { bin -> if (bin == 256) 10f else 0f } }
+        val roiDecoded = engine.decodeSimCcLogits(simX, simY, zoomedRoi, 1280, 720)
+        assertEquals("Zoomed ROI center must un-map to 0.62", 0.62f, roiDecoded[0].normX, 0.01f)
+        assertEquals("Zoomed ROI center must un-map to 0.48", 0.48f, roiDecoded[0].normY, 0.01f)
+
+        // 3. Verify COCO-17 person facing camera preserves Right-Handed OpenSim chirality (+Z = Subject Right)
+        val standingCoco = arrayOf(
+            Triple(0.50f, 0.16f, 0.95f), // 0 nose
+            Triple(0.52f, 0.14f, 0.95f), Triple(0.48f, 0.14f, 0.95f), // 1,2 l_eye, r_eye
+            Triple(0.54f, 0.16f, 0.92f), Triple(0.46f, 0.16f, 0.92f), // 3,4 l_ear, r_ear
+            Triple(0.59f, 0.28f, 0.96f), Triple(0.41f, 0.28f, 0.96f), // 5,6 l_sh, r_sh
+            Triple(0.72f, 0.28f, 0.95f), Triple(0.28f, 0.28f, 0.95f), // 7,8 l_elb, r_elb
+            Triple(0.84f, 0.28f, 0.94f), Triple(0.16f, 0.28f, 0.94f), // 9,10 l_wri, r_wri
+            Triple(0.55f, 0.53f, 0.97f), Triple(0.45f, 0.53f, 0.97f), // 11,12 l_hip, r_hip
+            Triple(0.56f, 0.73f, 0.96f), Triple(0.44f, 0.73f, 0.96f), // 13,14 l_knee, r_knee
+            Triple(0.56f, 0.92f, 0.95f), Triple(0.44f, 0.92f, 0.95f)  // 15,16 l_ank, r_ank
+        )
+        val liftedStanding = engine.liftCoco17ToBlazePose33(standingCoco, 192, 256)
+        assertTrue(
+            "Facing camera: RIGHT_HIP.worldZ must exceed LEFT_HIP.worldZ",
+            liftedStanding[BodyLandmarkIndex.RIGHT_HIP.id].worldZ > liftedStanding[BodyLandmarkIndex.LEFT_HIP.id].worldZ
+        )
+        val standingAngles = JointAngleCalculator.calculate(liftedStanding)
+        assertTrue("Facing camera pelvisRotation must be ~0° (not 180° inverted), got ${standingAngles.pelvisRotation}", abs(standingAngles.pelvisRotation) < 8f)
+        assertTrue("Facing camera hipRotationRight must stay neutral, got ${standingAngles.hipRotationRight}", abs(standingAngles.hipRotationRight) < 12f)
+        val markers43 = OpenCapMarkerAugmenter43.augment(liftedStanding, CalibrationProfile())
+        val byName = markers43.associateBy { it.name }
+        assertTrue("Facing camera r.ASIS must sit anterior (+X) to r.PSIS", byName.getValue("r.ASIS").x > byName.getValue("r.PSIS").x)
+
+        // 4. Verify frontal squat COCO-17 foreshortening reconstructs deep 3D knee flexion (>75°)
+        val squatCoco = standingCoco.clone().apply {
+            this[11] = Triple(0.56f, 0.68f, 0.97f) // hips dropped near knees!
+            this[12] = Triple(0.44f, 0.68f, 0.97f)
+            this[5] = Triple(0.59f, 0.43f, 0.96f)  // shoulders dropped with hips
+            this[6] = Triple(0.41f, 0.43f, 0.96f)
+        }
+        val liftedSquat = engine.liftCoco17ToBlazePose33(squatCoco, 192, 256)
+        val squatAngles = JointAngleCalculator.calculate(liftedSquat)
+        assertTrue(
+            "Foreshortened frontal squat must reconstruct >75° 3D knee flexion, got ${squatAngles.kneeFlexionRight}",
+            squatAngles.kneeFlexionRight > 75f
+        )
+
+        // 5. Verify SimCC Gaussian (σ = 5.66) high confidence vs blank-wall rejection (<10% conf)
+        val gaussianX = Array(17) {
+            FloatArray(384) { bin ->
+                val d = (bin - 192f) / 5.66f
+                (6.0 * kotlin.math.exp((-0.5f * d * d).toDouble())).toFloat()
+            }
+        }
+        val gaussianY = Array(17) {
+            FloatArray(512) { bin ->
+                val d = (bin - 256f) / 5.66f
+                (6.0 * kotlin.math.exp((-0.5f * d * d).toDouble())).toFloat()
+            }
+        }
+        val gaussianDecoded = engine.decodeSimCcLogits(gaussianX, gaussianY)
+        assertTrue(
+            "Real RTMPose σ=5.66 Gaussian peak must yield >90% confidence, got ${gaussianDecoded[0].confidence}",
+            gaussianDecoded[0].confidence > 0.90f
+        )
+
+        val blankX = Array(17) { FloatArray(384) { bin -> (bin % 3) * 0.03f } }
+        val blankY = Array(17) { FloatArray(512) { bin -> (bin % 3) * 0.03f } }
+        val blankDecoded = engine.decodeSimCcLogits(blankX, blankY)
+        assertTrue(
+            "Blank-wall flat SimCC logits must be gated to <10% confidence, got ${blankDecoded[0].confidence}",
+            blankDecoded[0].confidence < 0.10f
+        )
+
+        // 6. Verify MediaPipe World Landmark convention (+X image-right/subject-left, +Y down, -Z toward camera)
+        val mpStanding = BodyLandmarkIndex.ALL.map { idx ->
+            val ref = liftedStanding[idx.id]
+            // Inverse of (-raw.z, -raw.y, -raw.x): raw = (-worldZ, -worldY, -worldX)
+            ref.copy(worldX = -ref.worldZ, worldY = -ref.worldY, worldZ = -ref.worldX)
+        }
+        val mpAligned = GravityAligner.toOpenSimWorldLandmarks(
+            rawLandmarks = mpStanding,
+            calibration = CalibrationProfile(),
+            inputIsMediaPipeConvention = true
+        )
+        val mpAngles = JointAngleCalculator.calculate(mpAligned)
+        assertTrue(
+            "MediaPipe world transform must preserve right-handedhip chirality",
+            mpAligned[BodyLandmarkIndex.RIGHT_HIP.id].worldZ > mpAligned[BodyLandmarkIndex.LEFT_HIP.id].worldZ
+        )
+        assertTrue(
+            "MediaPipe world transform facing camera must yield ~0° pelvisRotation, got ${mpAngles.pelvisRotation}",
+            abs(mpAngles.pelvisRotation) < 8f
+        )
+
+        // 7. Verify staged ONNX test graph artifact is non-null & non-empty
+        val stream = javaClass.classLoader?.getResourceAsStream("models/tiny_rtmpose_simcc.onnx")
+        assertNotNull("Test resource models/tiny_rtmpose_simcc.onnx must exist", stream)
+        stream!!.use {
+            val modelBytes = it.readBytes()
             assertTrue("ONNX ModelProto should be non-empty", modelBytes.size > 1024)
         }
     }

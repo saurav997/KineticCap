@@ -3,6 +3,7 @@ package com.kineticcap.mocap.ui.components
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -119,6 +120,15 @@ fun KinematicsWaveformChart(
                         }
                     }
                 }
+                .pointerInput(frames.size) {
+                    detectHorizontalDragGestures { change, _ ->
+                        if (frames.size > 1 && size.width > 0) {
+                            change.consume()
+                            val ratio = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                            onScrubFrame((ratio * (frames.size - 1)).toInt())
+                        }
+                    }
+                }
         ) {
             if (frames.size < 2) return@Canvas
             val w = size.width
@@ -127,8 +137,8 @@ fun KinematicsWaveformChart(
             var minVal = -10f
             var maxVal = 120f
             for (f in frames) {
-                val r = selectedChannel.rightExtractor(f)
-                val l = selectedChannel.leftExtractor(f)
+                val r = selectedChannel.rightExtractor(f).let { if (it.isFinite()) it else 0f }
+                val l = selectedChannel.leftExtractor(f).let { if (it.isFinite()) it else 0f }
                 if (r < minVal) minVal = r
                 if (l < minVal) minVal = l
                 if (r > maxVal) maxVal = r
@@ -139,7 +149,10 @@ fun KinematicsWaveformChart(
             val yMax = maxVal + pad
             val ySpan = (yMax - yMin).coerceAtLeast(1f)
 
-            fun mapY(deg: Float): Float = h - ((deg - yMin) / ySpan) * h
+            fun mapY(deg: Float): Float {
+                val safe = if (deg.isFinite()) deg else 0f
+                return h - ((safe - yMin) / ySpan) * h
+            }
 
             // Zero neutral reference line
             if (0f in yMin..yMax) {
