@@ -104,3 +104,18 @@
 - Not committed: `build_log.txt`, `deps.txt`. No tag. No push. Tablet `SM_X406B` (`R5GL70YS0LX`) was attached and had not been exercised yet.
 
 **Next:** Run the `kineticcap-e2e` workflow: host tests, pipeline audit, then `connectedDebugAndroidTest` on the attached tablet. Fix only a proven failure. Hold `v1.0.0-mvp`.
+
+## 2026-12-02 00:48 — End-to-end workflow run, host green, tablet absent
+
+**Agent:** Tester
+**Type:** test
+**Summary:** Ran `kineticcap-e2e` after the atomic commits. Host tests passed. The USB tablet was gone before instrumentation, so the on-device suite did not run.
+
+**Details:**
+- Workflow file: `.grok/workflows/kineticcap-e2e.rhai`, commit `a6d1457`. Smoke check passed on the canned failure path only. The live run then executed host tests, three parallel audits, the device check, and a no-edit repair.
+- Host: JVM `testDebugUnitTest` 19 tests, 0 failures, BUILD SUCCESSFUL. Python `unittest` 4 tests, OK.
+- Device: `adb devices -l` listed no device in state `device`. Serial `R5GL70YS0LX` (`SM_X406B`) had been attached earlier in the session and was gone by this phase. `connectedDebugAndroidTest` failed with `DeviceException: No connected devices`. No source files were changed.
+- Audit recorded 8 gaps and 0 device-test blockers. They were not independently re-checked in this entry: landscape HUD telemetry, preview-crop versus overlay mapping, in-session rotation, missing MediaPipe Heavy asset, Harrington hip-center marker names, femoral axial hip rotation, no RTMW3D/ViTPose path, and integer rather than sub-frame multi-keypoint sync.
+- No `v1.0.0-mvp` tag. No push.
+
+**Next:** Reconnect the tablet with USB debugging and run `/kineticcap-e2e`. Hold the tag until `RealDevicePipelineInstrumentationTest` passes.
