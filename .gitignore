@@ -1,0 +1,47 @@
+# Android / Gradle
+.gradle/
+.gradle_home/
+.android_home/
+.gh_tmp/
+**/build/
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Secrets & Signing Keys (NEVER COMMIT)
+*.jks
+*.keystore
+*.pem
+*.key
+.env
+.env.*
+credentials.json
+
+# Large ML Model Binaries (downloaded via Gradle task / runtime downloader)
+app/src/main/assets/*.task
+app/src/main/assets/*.onnx
+app/src/main/assets/*.tflite
+backend/models/*.onnx
+backend/models/*.pt
+backend/models/*.pth
+*.bin
+
+# Python / FastAPI Backend
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+backend/uploads/
+backend/outputs/

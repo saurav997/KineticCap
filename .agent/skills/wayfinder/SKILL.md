@@ -1,0 +1,35 @@
+---
+name: wayfinder
+description: "Log every meaningful project change locally with structured context so the team can reconstruct decisions, model swaps, test results, and progress. Use after features, optimizations, tests, or research updates."
+type: workflow
+lifecycle: active
+---
+
+# Wayfinder — Local Change Logger
+
+## When to use
+Invoke after any completed deliverable, model change, optimization, test result, or research finding.
+
+## Instructions
+1. Create or append to `.wayfinder/log.md` in the project root.
+2. Add a new entry with the following structure:
+
+```markdown
+## YYYY-MM-DD HH:MM — <short title>
+
+**Agent:** <Frontend | Backend | Optimization | Researcher | Tester | Orchestrator>
+**Type:** <feat | fix | perf | research | test | refactor>
+**Summary:** One-sentence description of what changed and why.
+
+**Details:**
+- What was done
+- Key decisions or trade-offs
+- Files touched (relative paths)
+- Measured impact (FPS, latency, accuracy, etc.) if available
+
+**Next:** Immediate follow-up action or blocker.
+```
+
+3. Keep entries concise and factual.
+4. If a Git commit was made, include the commit hash or message in the entry.
+5. Do not log secrets or large binary content.
