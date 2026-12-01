@@ -1,0 +1,160 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.plugin.compose")
+    id("org.jetbrains.kotlin.plugin.serialization")
+}
+
+android {
+    namespace = "com.kineticcap.mocap"
+    compileSdk = 37
+
+    defaultConfig {
+        applicationId = "com.kineticcap.mocap"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = 1
+        versionName = "1.0.0"
+
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        vectorDrawables {
+            useSupportLibrary = true
+        }
+    }
+
+    signingConfigs {
+        getByName("debug") {
+            storeFile = layout.buildDirectory.file("generated-keystore/debug.keystore").get().asFile
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
+    buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debug")
+        }
+        release {
+            isMinifyEnabled = false
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
+
+    packaging {
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
+}
+
+dependencies {
+    implementation(platform("androidx.compose:compose-bom:2026.09.00"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-graphics")
+    implementation("androidx.compose.ui:ui-tooling-preview")
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.animation:animation")
+    implementation("androidx.compose.material3:material3:1.5.0-rc01")
+    implementation("androidx.compose.material:material-icons-extended:1.7.8")
+
+    implementation("androidx.core:core-ktx:1.19.1")
+    implementation("androidx.activity:activity-compose:1.13.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.0")
+    implementation("androidx.navigation:navigation-compose:2.10.2")
+    implementation("androidx.datastore:datastore-preferences:1.3.0")
+
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
+
+    // On-device neural pose & marker-enhancer runtime (RTMPose / ViTPose / LSTM Augmenter + NNAPI)
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
+
+    debugImplementation("androidx.compose.ui:ui-tooling")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.hamcrest:hamcrest-core:1.3")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
+}
+
+val ensureLocalDebugKeystore = tasks.register<Exec>("ensureLocalDebugKeystore") {
+    val keystoreFile = layout.buildDirectory.file("generated-keystore/debug.keystore").get().asFile
+    onlyIf { !keystoreFile.exists() }
+    doFirst {
+        keystoreFile.parentFile.mkdirs()
+    }
+    val javaHome = System.getProperty("java.home")
+    val keytoolExe = File(javaHome, "bin/keytool.exe").takeIf { it.exists() }?.absolutePath
+        ?: File(javaHome, "bin/keytool").absolutePath
+    commandLine(
+        keytoolExe,
+        "-genkeypair",
+        "-v",
+        "-keystore", keystoreFile.absolutePath,
+        "-storepass", "android",
+        "-alias", "androiddebugkey",
+        "-keypass", "android",
+        "-keyalg", "RSA",
+        "-keysize", "2048",
+        "-validity", "10000",
+        "-dname", "CN=Android Debug,O=Android,C=US"
+    )
+}
+
+tasks.matching { it.name.contains("SigningDebug") || it.name == "packageDebug" }.configureEach {
+    dependsOn(ensureLocalDebugKeystore)
+}
+
+fun compareSemVer(a: String, b: String): Int {
+    val pa = a.split('.', '-')
+    val pb = b.split('.', '-')
+    val len = maxOf(pa.size, pb.size)
+    for (i in 0 until len) {
+        val sa = pa.getOrElse(i) { "0" }
+        val sb = pb.getOrElse(i) { "0" }
+        val ia = sa.toIntOrNull()
+        val ib = sb.toIntOrNull()
+        val cmp = if (ia != null && ib != null) ia.compareTo(ib) else sa.compareTo(sb)
+        if (cmp != 0) return cmp
+    }
+    return 0
+}
+
+val localM2Root = rootProject.file(".gradle_home/local-m2")
+if (localM2Root.exists()) {
+    configurations.configureEach {
+        resolutionStrategy.eachDependency {
+            val gPath = requested.group.replace('.', '/')
+            val artDir = File(localM2Root, "$gPath/${requested.name}")
+            val reqVer = requested.version
+            if (artDir.isDirectory && (reqVer == null || !File(artDir, reqVer).isDirectory)) {
+                val best = artDir.listFiles { f -> f.isDirectory }
+                    ?.map { it.name }
+                    ?.sortedWith(::compareSemVer)
+                    ?.lastOrNull()
+                if (best != null) {
+                    useVersion(best)
+                }
+            }
+        }
+    }
+}
