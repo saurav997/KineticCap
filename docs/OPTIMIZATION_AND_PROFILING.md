@@ -13,7 +13,7 @@
 | **Capture Template** | `CameraDevice.TEMPLATE_RECORD` + `CONTROL_AF_MODE_CONTINUOUS_VIDEO` | Locks video-optimized ISP pipeline and prevents focus hunting jitter during sagittal gait. |
 | **Exposure / FPS Lock** | `CONTROL_AE_TARGET_FPS_RANGE = [30, 30]` (fallback highest lower-bound) | Prevents auto-exposure from extending shutter integration time to 66–83 ms (12–15 FPS) in indoor clinics, which causes limb motion blur. |
 | **Frame Queue Strategy** | `ImageReader(..., ImageFormat.YUV_420_888, maxImages = 2)` + `acquireLatestImage()` | Strict keep-only-latest semantics: if an inference pass takes >33 ms, stale frames are dropped immediately so overlay latency never accumulates. |
-| **Zero-GC YUV Decoder** | Pre-allocated `reusableRgba: IntArray` + 2× stride downsampling (`320×240` upright) | ITU-R BT.601 fixed-point integer math (`y1192 = 1192 * (Y - 16)`) rotates, mirrors, and downsamples in a single cache-hot pass (~1.8 ms on Cortex-A78) with **0 bytes of per-frame heap allocation**. |
+| **Zero-GC YUV Decoder** | Pre-allocated `reusableRgba: IntArray` + 2× stride downsampling (`320×240` upright) | ITU-R BT.601 fixed-point integer math (`y1192 = 1192 * (Y - 16)`) rotates and downsamples into an un-mirrored upright frame (~1.8 ms on Cortex-A78, **0 bytes of per-frame heap allocation**) so neural pose detection preserves true anatomical Left/Right chirality while front-camera selfie mirroring happens purely in `ViewportCoordinateMapper`. |
 | **Hardware Intrinsics** | `LENS_INFO_AVAILABLE_FOCAL_LENGTHS` + `SENSOR_INFO_PHYSICAL_SIZE` | Automatically feeds physical lens focal length (mm) and CMOS sensor width/height into `CalibrationProfile`. |
 
 ---

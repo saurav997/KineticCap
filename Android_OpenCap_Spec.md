@@ -89,9 +89,10 @@
      - $+Z_{\text{OpenSim}}$: Subject Right Lateral ($\hat{z}_{\text{right}} = \hat{x}_{\text{anterior}} \times \hat{y}_{\text{up}}$), forming a strict right-handed orthonormal basis ($\det(R) = +1$).
 2. **Export File Verification Criteria:**
    - `.trc`: Tab-delimited, 5-line Motion Analysis header, `PathFileType 4 (X/Y/Z)`, `Units m`, 43 OpenCap marker names, no `NaN`/`Inf`.
-   - `.mot`: OpenSim `Coordinates` header (`version=1`, `nRows`, `nColumns`, `inDegrees=yes`, `endheader`), physiological joint angle ranges.
-   - `.bvh`: Valid `HIERARCHY` (`ROOT Hips` + 5 kinematic chains) and `MOTION` (`Frames:`, `Frame Time:`, space-delimited root translation + ZXY Euler angles).
-   - `.json`: Structured schema v2.0 with session metadata, calibration intrinsics, raw 33 landmarks, 43 augmented markers, and joint angle time series.
+   - `.mot`: OpenSim `Coordinates` header (`version=1`, `nRows`, `nColumns`, `inDegrees=yes`, `endheader`), physiological joint angle ranges, non-zero lumbopelvic `lumbar_extension`.
+   - `.bvh`: Valid `HIERARCHY` (`ROOT Hips` + 17 child joints = 57 channels) and zero-lag Butterworth-smoothed `MOTION` (`Frames:`, `Frame Time:`, space-delimited root translation + ZXY Euler angles).
+   - `.csv`: Tabular clinical kinematics time-series (26 columns: bilateral ISB joint angles, frontal knee valgus, whole-body CoM, symmetry index, and confidence).
+   - `.json`: Structured schema v2.0 with session metadata, frame aspect dimensions, calibration intrinsics, raw 33 landmarks, 43 augmented markers, and joint angle time series.
 
 ---
 

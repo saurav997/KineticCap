@@ -15,7 +15,7 @@ In our OpenSim-aligned world frame ($+X$ anterior, $+Y$ superior/vertical agains
 - **Pelvis Frame ($\mathcal{F}_{\text{pelvis}}$):**
   - Origin: Midpoint of left and right ASIS (or mid-hip landmark when raw 33-point skeleton is used).
   - $\hat{z}_p$: Unit vector from Left Hip to Right Hip ($\text{normalize}(\mathbf{p}_{R,\text{hip}} - \mathbf{p}_{L,\text{hip}})$).
-  - $\hat{y}_p$: Superior pelvic axis orthogonalized from mid-hip $\to$ mid-shoulder/C7 trunk vector and $\hat{z}_p$.
+  - $\hat{y}_p$: Superior pelvic axis derived via lumbopelvic rhythm coordination (~32% of sagittal trunk forward lean + ~8% of deep femoral flexion beyond $25^\circ$, following Esola et al. 1996 & Kuo et al. 2010), preserving independent non-zero `lumbar_extension` (`trunkTiltSagittal`).
   - $\hat{x}_p = \hat{y}_p \times \hat{z}_p$: Pelvic anterior axis.
 - **Hip Joint Center (HJC) — Harrington et al. (2007) Regression:**
   Video pose detectors place "hip" keypoints near the greater trochanter / lateral pelvic margin rather than the true acetabular center. Using pelvic width ($PW$), estimated pelvic depth ($PD \approx 0.72 \cdot PW$), and leg length ($LL$), Harrington's regression places HJC in the pelvic frame ($m$):
@@ -68,7 +68,7 @@ In our OpenSim-aligned world frame ($+X$ anterior, $+Y$ superior/vertical agains
    - Cascaded forward-backward 2nd-order Butterworth biquad pass eliminates phase lag so peak knee flexion timing aligns to the exact video frame.
 3. **43-Marker `LaiUhlrich2022` Anatomical Marker Synthesis:**
    - Generates the exact 43-marker set expected by OpenCap's `LaiUhlrich2022_markers_augmenter.xml`:
-     `C7`, `r_shoulder`, `L_shoulder`, `r.ASIS`, `L.ASIS`, `r.PSIS`, `L.PSIS`, `V.Sacral`, `r_thigh1`, `r_thigh2`, `r_thigh3`, `L_thigh1`, `L_thigh2`, `L_thigh3`, `r_knee`, `L_knee`, `r_mknee`, `L_mknee`, `r_sh1`, `r_sh2`, `r_sh3`, `L_sh1`, `L_sh2`, `L_sh3`, `r_ankle`, `L_ankle`, `r_mankle`, `L_mankle`, `r_calc`, `L_calc`, `r_toe`, `L_toe`, `r_5meta`, `L_5meta`, `r_lelbow`, `L_lelbow`, `r_melbow`, `L_melbow`, `r_lwrist`, `L_lwrist`, `r_mwrist`, `L_mwrist`.
+     `C7`, `r_shoulder`, `L_shoulder`, `r.ASIS`, `L.ASIS`, `r.PSIS`, `L.PSIS`, `V.Sacral`, `r_thigh1`, `r_thigh2`, `r_thigh3`, `L_thigh1`, `L_thigh2`, `L_thigh3`, `r_knee`, `L_knee`, `r_mknee`, `L_mknee`, `r_sh1`, `r_sh2`, `r_sh3`, `L_sh1`, `L_sh2`, `L_sh3`, `r_ankle`, `L_ankle`, `r_mankle`, `L_mankle`, `r_calc`, `L_calc`, `r_toe`, `L_toe`, `r_5meta`, `L_5meta`, `r_lelbow`, `L_lelbow`, `r_melbow`, `L_melbow`, `r_lwrist`, `L_lwrist`, `r_mwrist`, `L_mwrist`, `Sternum`.
 
 ---
 

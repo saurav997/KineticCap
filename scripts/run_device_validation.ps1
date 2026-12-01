@@ -29,10 +29,12 @@ $outDir = Join-Path $projectRoot "captures\device_validation"
 New-Item -ItemType Directory -Force $outDir | Out-Null
 
 Write-Host "=== 4. Capturing Portrait Screenshot & Frame/Memory/Thermal Telemetry ==="
-& $adb @adbArgs exec-out screencap -p > (Join-Path $outDir "01_capture_studio_portrait.png")
-& $adb @adbArgs shell dumpsys gfxinfo com.kineticcap.mocap > (Join-Path $outDir "gfxinfo.txt")
-& $adb @adbArgs shell dumpsys meminfo com.kineticcap.mocap > (Join-Path $outDir "meminfo.txt")
-& $adb @adbArgs shell dumpsys thermalservice > (Join-Path $outDir "thermal.txt")
-& $adb @adbArgs logcat -d -t 120 > (Join-Path $outDir "logcat_recent.txt")
+& $adb @adbArgs shell screencap -p /sdcard/kineticcap_validation.png
+& $adb @adbArgs pull /sdcard/kineticcap_validation.png (Join-Path $outDir "01_capture_studio_portrait.png")
+& $adb @adbArgs shell rm /sdcard/kineticcap_validation.png
+& $adb @adbArgs shell dumpsys gfxinfo com.kineticcap.mocap | Out-File -Encoding utf8 (Join-Path $outDir "gfxinfo.txt")
+& $adb @adbArgs shell dumpsys meminfo com.kineticcap.mocap | Out-File -Encoding utf8 (Join-Path $outDir "meminfo.txt")
+& $adb @adbArgs shell dumpsys thermalservice | Out-File -Encoding utf8 (Join-Path $outDir "thermal.txt")
+& $adb @adbArgs logcat -d -t 120 | Out-File -Encoding utf8 (Join-Path $outDir "logcat_recent.txt")
 
 Write-Host "Validation artifacts saved under $outDir"

@@ -34,11 +34,12 @@ flowchart LR
 - **On-Device Neural Inference + Hardware Acceleration:** `com.microsoft.onnxruntime:onnxruntime-android:1.32.0` supporting `RTMPose-m` (SimCC dual-axis logits) and COCO-17/BlazePose-33 keypoint models via Android **NNAPI (NPU/DSP/GPU)** with multi-threaded **CPU XNNPACK** fallback.
 - **Zero-Prop Calibration:** Extracts physical lens focal length & sensor dimensions via `CameraCharacteristics`, levels camera pitch/roll continuously via `Sensor.TYPE_GRAVITY`, and scales skeletal segments to subject height (`cm`) and mass (`kg`) via a guided 3-second neutral pose capture.
 - **OpenCap 43-Marker & OpenSim Exports:**
-  - **`.trc`** — Motion Analysis / OpenSim v4 format with all 43 `LaiUhlrich2022` anatomical markers (`C7`, `r.ASIS`, `L.ASIS`, `r.PSIS`, `L.PSIS`, `V.Sacral`, medial/lateral epicondyles & malleoli, 3-marker thigh & shank clusters).
+  - **`.trc`** — Motion Analysis / OpenSim v4 format with all 43 `LaiUhlrich2022` anatomical markers (`C7`, `r.ASIS`, `L.ASIS`, `r.PSIS`, `L.PSIS`, `V.Sacral`, medial/lateral epicondyles & malleoli, 3-marker thigh & shank clusters, `Sternum`).
   - **`.mot`** — OpenSim `Coordinates` (`inDegrees=yes`, 25 rotational + pelvic translation DOFs).
-  - **`.bvh`** — 57-channel ZXY Euler Biovision Hierarchy for Blender, Unity, and MotionBuilder.
+  - **`.bvh`** — Zero-lag Butterworth-smoothed 57-channel ZXY Euler Biovision Hierarchy for Blender, Unity, and MotionBuilder.
+  - **`.csv`** — Clinical time-series table of bilateral ISB angles, dynamic valgus, Center of Mass, and symmetry for Excel, MATLAB, Python, and R.
   - **`.json`** — Self-describing v2.0 archive with lossless round-trip decoding.
-- **Multi-Camera Offline Server (`backend/`):** Confidence-weighted SVD Direct Linear Transformation (`triangulate_point_dlt`), vertical velocity cross-correlation stream synchronization (`synchronize_streams`), and zero-lag 4th-order Butterworth smoothing.
+- **Multi-Camera Offline Server (`backend/`):** Confidence-weighted SVD Direct Linear Transformation with positive-depth cheirality checks (`triangulate_point_dlt`), full-overlap velocity cross-correlation stream synchronization (`synchronize_streams`), zero-lag 4th-order Butterworth smoothing, and 1-tap `POST /api/v1/process-monocular` upload from the **Sessions** screen.
 
 ---
 
