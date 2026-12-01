@@ -10,7 +10,10 @@ import com.kineticcap.mocap.domain.model.Vec3
 import kotlin.math.abs
 import kotlin.math.asin
 import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * ISB (Wu et al. 2002 / 2005) & Grood-Suntay (1983) 3D joint kinematics calculator
@@ -33,9 +36,8 @@ object JointAngleCalculator {
 
     /**
      * Resolves anatomical Hip Joint Centers (HJC) from pose-estimated hip landmarks.
-     * Note: 3D pose estimators (BlazePose / RTMPose) already place hip landmarks in the coronal
-     * plane of the acetabula (unlike skin-mounted ASIS markers, which sit anterior/superior to HJC
-     * per Harrington et al. 2007). We apply only medial acetabular centering (0.94x) without
+     * Note: 3D pose estimators (BlazePose / RTMPose) place hip landmarks in the coronal
+     * plane of the acetabula; we apply medial acetabular centering (0.96x) without
      * introducing a spurious posterior ASIS-to-HJC shift.
      */
     fun computeHipJointCentersFromLandmarks(
@@ -48,19 +50,61 @@ object JointAngleCalculator {
         return rightHjc to leftHjc
     }
 
+    /**
+     * Constructs a right-handed Pelvis Anatomical Frame (`+X` anterior, `+Y` superior, `+Z` right)
+     * using inter-hip axis `zRight` for 3D heading & coronal obliquity, plus physiological
+     * lumbopelvic rhythm (Esola et al. 1996; Kuo et al. 2010) so sagittal trunk inclination is
+     * realistically partitioned between pelvic anterior tilt (~32%) and lumbar flexion (~68%)
+     * rather than collapsing `trunkTiltSagittal` to zero.
+     */
     fun buildPelvisBasis(landmarks: List<LandmarkPoint>): OrthonormalBasis {
         val lHip = landmarks[BodyLandmarkIndex.LEFT_HIP.id].worldVec()
         val rHip = landmarks[BodyLandmarkIndex.RIGHT_HIP.id].worldVec()
         val lShoulder = landmarks[BodyLandmarkIndex.LEFT_SHOULDER.id].worldVec()
         val rShoulder = landmarks[BodyLandmarkIndex.RIGHT_SHOULDER.id].worldVec()
+        val lKnee = landmarks[BodyLandmarkIndex.LEFT_KNEE.id].worldVec()
+        val rKnee = landmarks[BodyLandmarkIndex.RIGHT_KNEE.id].worldVec()
 
         val midHip = Vec3.midpoint(lHip, rHip)
         val midShoulder = Vec3.midpoint(lShoulder, rShoulder)
+        val meanKnee = Vec3.midpoint(lKnee, rKnee)
 
         val zRight = (rHip - lHip).normalized(Vec3.RIGHT)
-        val trunkUpApprox = (midShoulder - midHip).normalized(Vec3.UP)
-        val xAnterior = trunkUpApprox.cross(zRight).normalized(Vec3.ANTERIOR)
-        val ySuperior = zRight.cross(xAnterior).normalized(Vec3.UP)
+        // Neutral horizontal anterior heading perpendicular to zRight and world vertical UP
+        val neutralAnteriorRaw = Vec3.UP.cross(zRight)
+        val neutralAnterior = if (neutralAnteriorRaw.norm() > 0.05f) {
+            neutralAnteriorRaw.normalized(Vec3.ANTERIOR)
+        } else {
+            val trunkCross = (midShoulder - midHip).normalized(Vec3.UP).cross(zRight)
+            trunkCross.normalized(Vec3.ANTERIOR)
+        }
+        val neutralSuperior = zRight.cross(neutralAnterior).normalized(Vec3.UP)
+
+        // Sagittal trunk inclination & thigh flexion in the pelvis sagittal plane
+        val trunkVec = (midShoulder - midHip).normalized(neutralSuperior)
+        val trunkForwardRad = atan2(
+            trunkVec.dot(neutralAnterior).toDouble(),
+            trunkVec.dot(neutralSuperior).coerceAtLeast(0.05f).toDouble()
+        )
+        val thighDistal = (meanKnee - midHip).normalized(Vec3(0f, -1f, 0f))
+        val thighFlexDeg = Math.toDegrees(
+            atan2(
+                thighDistal.dot(neutralAnterior).toDouble(),
+                (-thighDistal.dot(neutralSuperior)).coerceAtLeast(0.05f).toDouble()
+            )
+        ).toFloat()
+
+        // Physiological lumbopelvic coupling: pelvis tilts anteriorly by ~32% of trunk forward lean
+        // plus ~8% of deep thigh flexion beyond 25°, keeping lumbar_extension responsive & non-zero.
+        val trunkForwardDeg = Math.toDegrees(trunkForwardRad).toFloat()
+        val pelvisAnteriorTiltDeg = (0.32f * trunkForwardDeg + 0.08f * max(0f, thighFlexDeg - 25f))
+            .coerceIn(-35f, 45f)
+        val tiltRad = Math.toRadians(pelvisAnteriorTiltDeg.toDouble())
+        val cosT = cos(tiltRad).toFloat()
+        val sinT = sin(tiltRad).toFloat()
+
+        val ySuperior = (neutralSuperior * cosT + neutralAnterior * sinT).normalized(Vec3.UP)
+        val xAnterior = ySuperior.cross(zRight).normalized(Vec3.ANTERIOR)
 
         return OrthonormalBasis(
             origin = midHip,
@@ -90,6 +134,42 @@ object JointAngleCalculator {
             ySuperior = ySuperior,
             zRight = zRight
         )
+    }
+
+    /**
+     * Singularity-free clinical shoulder flexion & abduction decomposition in the Thorax frame
+     * (`+X` anterior, `+Y` superior, `+Z` right lateral).
+     *
+     * Eliminates `atan2(0, 0)` gimbal jumps at both T-pose (`h ≈ (0, 0, ±1)`) and
+     * 90° Arms-Forward (`h ≈ (+1, 0, 0)`) by smoothly blending sagittal/frontal `atan2`
+     * with spherical elevation `asin` near the orthogonal pole.
+     */
+    internal fun computeShoulderFlexionAndAbduction(
+        humerusLocal: Vec3,
+        isRight: Boolean
+    ): Pair<Float, Float> {
+        val h = humerusLocal.normalized(Vec3(0f, -1f, 0f))
+        val hx = h.x.coerceIn(-1f, 1f)
+        val hy = h.y.coerceIn(-1f, 1f)
+        val hLat = (if (isRight) h.z else -h.z).coerceIn(-1f, 1f)
+
+        // Sagittal flexion: well-conditioned whenever sagittal projection rSag > 0.25;
+        // near pure lateral T-pose (rSag -> 0), smoothly approaches asin(hx).
+        val rSag = sqrt(hx * hx + hy * hy)
+        val sagWeight = ((rSag - 0.18f) / 0.25f).coerceIn(0f, 1f)
+        val atanFlex = Math.toDegrees(atan2(hx.toDouble(), (-hy).toDouble())).toFloat()
+        val asinFlex = Math.toDegrees(asin(hx.toDouble())).toFloat()
+        val flexDeg = (asinFlex + (atanFlex - asinFlex) * sagWeight).coerceIn(-90f, 180f)
+
+        // Frontal abduction: well-conditioned whenever frontal projection rFront > 0.25;
+        // near pure sagittal Arms-Forward (rFront -> 0), smoothly approaches asin(hLat).
+        val rFront = sqrt(hLat * hLat + hy * hy)
+        val frontWeight = ((rFront - 0.18f) / 0.25f).coerceIn(0f, 1f)
+        val atanAbd = Math.toDegrees(atan2(hLat.toDouble(), (-hy).toDouble())).toFloat()
+        val asinAbd = Math.toDegrees(asin(hLat.toDouble())).toFloat()
+        val abdDeg = (asinAbd + (atanAbd - asinAbd) * frontWeight).coerceIn(-60f, 180f)
+
+        return flexDeg to abdDeg
     }
 
     fun calculate(
@@ -123,33 +203,39 @@ object JointAngleCalculator {
         val lWrist = pt(BodyLandmarkIndex.LEFT_WRIST)
 
         // Pelvis global orientation relative to OpenSim world (+X anterior, +Y up, +Z right)
-        val pelvisTilt = Math.toDegrees(atan2(-pelvis.xAnterior.y.toDouble(), pelvis.ySuperior.y.toDouble())).toFloat()
+        // OpenSim pelvis_tilt: negative = anterior pelvic tilt (xAnterior.y < 0 when tilted forward? Wait:
+        // when pelvis tilts anteriorly, ySuperior tips +X and xAnterior tips -Y -> xAnterior.y < 0 -> -xAnterior.y > 0?
+        // In OpenSim LaiUhlrich2022, Z-axis is right; rotation about +Z tips +Y toward -X, so anterior tilt is negative rotation about +Z: atan2(-ySuperior.x, ySuperior.y)!)
+        // Wait: when ySuperior has +x > 0 (tilted forward), atan2(-ySuperior.x, ySuperior.y) is NEGATIVE, matching OpenSim anterior tilt < 0!
+        val pelvisTilt = Math.toDegrees(atan2(-pelvis.ySuperior.x.toDouble(), pelvis.ySuperior.y.toDouble())).toFloat()
         val pelvisList = Math.toDegrees(asin(pelvis.zRight.y.coerceIn(-1f, 1f).toDouble())).toFloat()
         val pelvisRotation = Math.toDegrees(atan2(-pelvis.xAnterior.z.toDouble(), pelvis.xAnterior.x.toDouble())).toFloat()
 
-        // Trunk / Lumbar angles (Thorax relative to global vertical & pelvis)
+        // Trunk / Lumbar angles (Thorax relative to Pelvis)
         val trunkInPelvis = pelvis.worldToLocal(thorax.ySuperior)
-        // OpenSim lumbar_extension: negative = forward trunk lean (flexion), positive = extension
-        val trunkTiltSagittal = -Math.toDegrees(atan2(trunkInPelvis.x.toDouble(), trunkInPelvis.y.toDouble())).toFloat()
-        val trunkLateralLean = Math.toDegrees(atan2(trunkInPelvis.z.toDouble(), trunkInPelvis.y.toDouble())).toFloat()
+        // OpenSim lumbar_extension: negative = forward trunk flexion, positive = extension
+        val trunkTiltSagittal = -Math.toDegrees(atan2(trunkInPelvis.x.toDouble(), trunkInPelvis.y.coerceAtLeast(1e-4f).toDouble())).toFloat()
+        val trunkLateralLean = Math.toDegrees(atan2(trunkInPelvis.z.toDouble(), trunkInPelvis.y.coerceAtLeast(1e-4f).toDouble())).toFloat()
         val shInPelvis = pelvis.worldToLocal(thorax.zRight)
         val trunkRotation = Math.toDegrees(atan2(-shInPelvis.x.toDouble(), shInPelvis.z.toDouble())).toFloat()
 
+        // Neutral calibration zeroing offsets (bounded so only minor standing posture biases are subtracted)
+        val hipNeutralBias = if (calibration.isCalibrated) calibration.neutralHipOffsetDeg.coerceIn(-12f, 12f) else 0f
+        val kneeNeutralBias = if (calibration.isCalibrated) calibration.neutralKneeOffsetDeg.coerceIn(-10f, 12f) else 0f
+        val ankleNeutralBias = if (calibration.isCalibrated) calibration.neutralAnkleOffsetDeg.coerceIn(-12f, 12f) else 0f
+
         // Hip Angles (Femur distal vector = knee - HJC expressed in Pelvis frame)
-        // Standing straight: femurDistal ≈ (0, -L, 0) -> hipFlexion = 0°
-        // Thigh horizontal forward (+X): femurDistal ≈ (+L, 0, 0) -> hipFlexion = +90°
         val rFemurDistalLocal = pelvis.worldToLocal(rKnee - rHjc).normalized(Vec3(0f, -1f, 0f))
         val lFemurDistalLocal = pelvis.worldToLocal(lKnee - lHjc).normalized(Vec3(0f, -1f, 0f))
 
-        val hipFlexR = Math.toDegrees(atan2(rFemurDistalLocal.x.toDouble(), -rFemurDistalLocal.y.toDouble())).toFloat()
-        val hipFlexL = Math.toDegrees(atan2(lFemurDistalLocal.x.toDouble(), -lFemurDistalLocal.y.toDouble())).toFloat()
+        val hipFlexR = Math.toDegrees(atan2(rFemurDistalLocal.x.toDouble(), -rFemurDistalLocal.y.toDouble())).toFloat() - hipNeutralBias
+        val hipFlexL = Math.toDegrees(atan2(lFemurDistalLocal.x.toDouble(), -lFemurDistalLocal.y.toDouble())).toFloat() - hipNeutralBias
 
         // Hip Adduction (+ = toward midline, - = abduction away from midline)
-        // For Right leg (+Z lateral), medial is -Z; for Left leg (-Z lateral), medial is +Z
         val hipAddR = Math.toDegrees(asin((-rFemurDistalLocal.z).coerceIn(-1f, 1f).toDouble())).toFloat()
         val hipAddL = Math.toDegrees(asin((lFemurDistalLocal.z).coerceIn(-1f, 1f).toDouble())).toFloat()
 
-        // Hip axial rotation estimate from shank-foot plane projected perpendicular to femur
+        // Hip axial rotation estimate from foot progression relative to pelvis heading
         val rFootForward = (rToe - rHeel).normalized(pelvis.xAnterior)
         val lFootForward = (lToe - lHeel).normalized(pelvis.xAnterior)
         val rFootInPelvis = pelvis.worldToLocal(rFootForward)
@@ -163,8 +249,8 @@ object JointAngleCalculator {
         val lThighDir = (lKnee - lHjc).normalized(Vec3(0f, -1f, 0f))
         val lShankDir = (lAnkle - lKnee).normalized(Vec3(0f, -1f, 0f))
 
-        val kneeFlexR = Vec3.angleDegrees(rThighDir, rShankDir).coerceIn(0f, 165f)
-        val kneeFlexL = Vec3.angleDegrees(lThighDir, lShankDir).coerceIn(0f, 165f)
+        val kneeFlexR = (Vec3.angleDegrees(rThighDir, rShankDir) - kneeNeutralBias).coerceIn(0f, 165f)
+        val kneeFlexL = (Vec3.angleDegrees(lThighDir, lShankDir) - kneeNeutralBias).coerceIn(0f, 165f)
 
         // Frontal-Plane Knee Valgus (+ = medial knee collapse toward midline, - = varus)
         val kneeValgusR = computeFrontalKneeValgus(rHjc, rKnee, rAnkle, pelvis, isRight = true)
@@ -173,19 +259,15 @@ object JointAngleCalculator {
         // Ankle Dorsiflexion (+ = dorsiflexion, 0° = plantigrade 90° foot-to-shank, - = plantarflexion)
         val rShankUp = (rKnee - rAnkle).normalized(Vec3.UP)
         val lShankUp = (lKnee - lAnkle).normalized(Vec3.UP)
-        val ankleDorsiR = (90f - Vec3.angleDegrees(rShankUp, rFootForward)).coerceIn(-60f, 50f)
-        val ankleDorsiL = (90f - Vec3.angleDegrees(lShankUp, lFootForward)).coerceIn(-60f, 50f)
+        val ankleDorsiR = (90f - Vec3.angleDegrees(rShankUp, rFootForward) - ankleNeutralBias).coerceIn(-60f, 50f)
+        val ankleDorsiL = (90f - Vec3.angleDegrees(lShankUp, lFootForward) - ankleNeutralBias).coerceIn(-60f, 50f)
 
-        // Upper Extremity Angles in Thorax Frame
+        // Upper Extremity Angles in Thorax Frame (pole-safe across T-pose & Arms-Forward)
         val rHumerusLocal = thorax.worldToLocal(rElbow - rShoulder).normalized(Vec3(0f, -1f, 0f))
         val lHumerusLocal = thorax.worldToLocal(lElbow - lShoulder).normalized(Vec3(0f, -1f, 0f))
 
-        val shoulderFlexR = Math.toDegrees(atan2(rHumerusLocal.x.toDouble(), -rHumerusLocal.y.toDouble())).toFloat()
-        val shoulderFlexL = Math.toDegrees(atan2(lHumerusLocal.x.toDouble(), -lHumerusLocal.y.toDouble())).toFloat()
-
-        // Shoulder Abduction: positive = arm raised laterally away from torso (0° at side, 90° T-pose)
-        val shoulderAbdR = Math.toDegrees(atan2(rHumerusLocal.z.toDouble(), -rHumerusLocal.y.toDouble())).toFloat()
-        val shoulderAbdL = Math.toDegrees(atan2(-lHumerusLocal.z.toDouble(), -lHumerusLocal.y.toDouble())).toFloat()
+        val (shoulderFlexR, shoulderAbdR) = computeShoulderFlexionAndAbduction(rHumerusLocal, isRight = true)
+        val (shoulderFlexL, shoulderAbdL) = computeShoulderFlexionAndAbduction(lHumerusLocal, isRight = false)
 
         // Elbow Flexion (0° straight arm, +90° right angle, +145° full flexion)
         val rUpperArmDir = (rElbow - rShoulder).normalized(Vec3(0f, -1f, 0f))
@@ -247,9 +329,7 @@ object JointAngleCalculator {
         val tibiaFrontal = pelvis.worldToLocal(ankle - knee).copy(x = 0f)
         if (femurFrontal.norm() < 0.05f || tibiaFrontal.norm() < 0.05f) return 0f
         val angleMag = Vec3.angleDegrees(femurFrontal, tibiaFrontal)
-        // Cross product X-component in frontal (Y, Z) plane indicates medial vs lateral bend
         val crossX = femurFrontal.y * tibiaFrontal.z - femurFrontal.z * tibiaFrontal.y
-        // Right leg: medial knee shift has knee.z < line(hjc, ankle) -> crossX < 0 when femur goes -Y,-Z and tibia goes -Y,+Z
         val signed = if (isRight) {
             if (crossX < 0f) angleMag else -angleMag
         } else {

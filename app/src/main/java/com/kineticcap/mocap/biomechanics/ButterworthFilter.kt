@@ -3,7 +3,6 @@ package com.kineticcap.mocap.biomechanics
 import com.kineticcap.mocap.domain.model.AnatomicalMarker
 import com.kineticcap.mocap.domain.model.LandmarkPoint
 import com.kineticcap.mocap.domain.model.PoseFrame
-import com.kineticcap.mocap.domain.model.Vec3
 import kotlin.math.PI
 import kotlin.math.sqrt
 import kotlin.math.tan
@@ -36,8 +35,9 @@ object ButterworthFilter {
         val b1 = 2.0 * a0 * (1.0 / k2 - 1.0)
         val b2 = 1.0 - (a0 + a1 + a2 + b1)
 
-        // Odd-symmetric boundary reflection to eliminate endpoint ringing
-        val pad = minOf(12, n - 1)
+        // Frequency-adaptive odd-symmetric boundary reflection to suppress endpoint transients even at low cutoffs
+        val desiredPad = maxOf(15, (2.5f * sampleRateHz / safeCutoff).toInt())
+        val pad = minOf(desiredPad, n - 1)
         val paddedLen = n + 2 * pad
         val padded = DoubleArray(paddedLen)
         for (i in 0 until pad) {
@@ -92,9 +92,18 @@ object ButterworthFilter {
     ): List<PoseFrame> {
         if (frames.size < 4) return frames
         val n = frames.size
-        val landmarkCount = frames.first().landmarks.size
+        val landmarkCount = frames.minOf { it.landmarks.size }
         if (landmarkCount == 0) return frames
 
+        val smoothedNx = Array(landmarkCount) { lmIdx ->
+            filtfilt1D(FloatArray(n) { f -> frames[f].landmarks[lmIdx].normX }, sampleRateHz, cutoffHz)
+        }
+        val smoothedNy = Array(landmarkCount) { lmIdx ->
+            filtfilt1D(FloatArray(n) { f -> frames[f].landmarks[lmIdx].normY }, sampleRateHz, cutoffHz)
+        }
+        val smoothedNz = Array(landmarkCount) { lmIdx ->
+            filtfilt1D(FloatArray(n) { f -> frames[f].landmarks[lmIdx].normZ }, sampleRateHz, cutoffHz)
+        }
         val smoothedWx = Array(landmarkCount) { lmIdx ->
             filtfilt1D(FloatArray(n) { f -> frames[f].landmarks[lmIdx].worldX }, sampleRateHz, cutoffHz)
         }
@@ -106,8 +115,11 @@ object ButterworthFilter {
         }
 
         return frames.mapIndexed { fIdx, origFrame ->
-            val updatedLandmarks = origFrame.landmarks.mapIndexed { lmIdx, lm ->
+            val updatedLandmarks = origFrame.landmarks.take(landmarkCount).mapIndexed { lmIdx, lm ->
                 lm.copy(
+                    normX = smoothedNx[lmIdx][fIdx].coerceIn(-0.2f, 1.2f),
+                    normY = smoothedNy[lmIdx][fIdx].coerceIn(-0.2f, 1.2f),
+                    normZ = smoothedNz[lmIdx][fIdx],
                     worldX = smoothedWx[lmIdx][fIdx],
                     worldY = smoothedWy[lmIdx][fIdx],
                     worldZ = smoothedWz[lmIdx][fIdx]
@@ -127,9 +139,10 @@ object ButterworthFilter {
         sampleRateHz: Float,
         cutoffHz: Float = 6.0f
     ): List<List<AnatomicalMarker>> {
-        if (markerFrames.size < 4 || markerFrames.first().isEmpty()) return markerFrames
+        if (markerFrames.size < 4) return markerFrames
+        val mCount = markerFrames.minOf { it.size }
+        if (mCount == 0) return markerFrames
         val n = markerFrames.size
-        val mCount = markerFrames.first().size
         val sx = Array(mCount) { m -> filtfilt1D(FloatArray(n) { f -> markerFrames[f][m].x }, sampleRateHz, cutoffHz) }
         val sy = Array(mCount) { m -> filtfilt1D(FloatArray(n) { f -> markerFrames[f][m].y }, sampleRateHz, cutoffHz) }
         val sz = Array(mCount) { m -> filtfilt1D(FloatArray(n) { f -> markerFrames[f][m].z }, sampleRateHz, cutoffHz) }
