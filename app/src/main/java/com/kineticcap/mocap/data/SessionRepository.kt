@@ -13,9 +13,12 @@ import com.kineticcap.mocap.domain.model.PoseFrame
 import com.kineticcap.mocap.domain.model.Reconstruction
 import com.kineticcap.mocap.domain.model.SessionSummaryMetrics
 import com.kineticcap.mocap.domain.model.SimulatedMovementPreset
+import com.kineticcap.mocap.export.ArmatureExportConfig
 import com.kineticcap.mocap.export.BvhExporter
 import com.kineticcap.mocap.export.CsvExporter
+import com.kineticcap.mocap.export.GlbArmatureExporter
 import com.kineticcap.mocap.export.JsonSessionExporter
+import com.kineticcap.mocap.export.RigJsonExporter
 import com.kineticcap.mocap.export.MotExporter
 import com.kineticcap.mocap.data.sync.AccountStore
 import com.kineticcap.mocap.data.sync.FirebaseSyncGateway
@@ -44,12 +47,20 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
 
-enum class ExportFormat(val extension: String, val mimeType: String, val label: String, val description: String) {
+enum class ExportFormat(
+    val extension: String,
+    val mimeType: String,
+    val label: String,
+    val description: String,
+    val isBinary: Boolean = false
+) {
     TRC("trc", "text/tab-separated-values", "OpenSim TRC (43 Markers)", "43 anatomical markers in meters for OpenSim Scale & IK"),
     MOT("mot", "text/plain", "OpenSim MOT (Joint Angles)", "25 rotational & pelvic coordinates in degrees (LaiUhlrich2022)"),
-    BVH("bvh", "text/plain", "Biovision BVH (3D Rig)", "Hierarchical ZXY skeleton animation for Blender, Unity & Unreal"),
+    BVH("bvh", "text/plain", "Biovision BVH (.bvh)", "18-joint 3D ZXY skeletal animation scaled to subject height"),
     CSV("csv", "text/csv", "Clinical Kinematics CSV", "Tabular joint angles, CoM trajectory & symmetry for Excel/MATLAB/R"),
-    JSON("json", "application/json", "KineticCap JSON v2", "Complete 33 landmarks, 43 markers, ISB angles & calibration metadata")
+    JSON("json", "application/json", "KineticCap JSON v2", "Complete 33 landmarks, 43 markers, ISB angles & calibration metadata"),
+    GLB("glb", "model/gltf-binary", "glTF 2.0 Armature (.glb)", "Binary quaternion 3D skeleton for Blender, Godot, Unity, and Unreal", isBinary = true),
+    RIG_JSON("rig.json", "application/json", "Armature Skeleton (.rig.json)", "Compact rest pose, segment lengths, and per-frame quaternions")
 }
 
 data class OfflineBackendResult(
@@ -283,11 +294,25 @@ class SessionRepository(
     suspend fun exportSessionToFile(
         session: CaptureSession,
         format: ExportFormat,
-        butterworthCutoffHz: Float = 6.0f
+        butterworthCutoffHz: Float = 6.0f,
+        armatureConfig: ArmatureExportConfig? = null
     ): File = withContext(Dispatchers.IO) {
         val safeSlug = sessionSlug(session)
         val fileName = "${safeSlug}_${session.id.take(6)}.${format.extension}"
         val outFile = File(exportsDir, fileName)
+        val config = armatureConfig ?: ArmatureExportConfig(
+            subjectHeightCm = session.calibration.subjectHeightCm,
+            butterworthCutoffHz = butterworthCutoffHz
+        )
+        if (format == ExportFormat.GLB) {
+            val bytes = GlbArmatureExporter.export(session, config)
+            outFile.outputStream().buffered(65536).use { it.write(bytes) }
+            return@withContext outFile
+        }
+        if (format == ExportFormat.RIG_JSON) {
+            outFile.writeText(RigJsonExporter.export(session, config))
+            return@withContext outFile
+        }
 
         val content = when (format) {
             ExportFormat.TRC -> TrcExporter.export(
@@ -304,8 +329,9 @@ class SessionRepository(
             )
             ExportFormat.BVH -> BvhExporter.export(
                 session = session,
-                applyButterworthFilter = true,
-                cutoffHz = butterworthCutoffHz
+                applyButterworthFilter = config.applyButterworthFilter,
+                cutoffHz = config.butterworthCutoffHz,
+                config = config
             )
             ExportFormat.CSV -> CsvExporter.export(
                 session = session,

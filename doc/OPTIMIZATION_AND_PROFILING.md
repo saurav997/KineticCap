@@ -49,3 +49,7 @@ Continuous 10-minute camera + NPU/GPU sessions can trigger SoC thermal throttlin
 2. **`THERMAL_STATUS_MODERATE` (`Warm`):** Full FPS maintained; status surfaced in Capture Studio HUD.
 3. **`THERMAL_STATUS_SEVERE` (`Thermal Guard`):** Automatically engages `2×` frame decimation (`15 FPS` inference while camera preview remains 30 FPS smooth), cutting NPU/CPU compute power by ~48%.
 4. **`THERMAL_STATUS_CRITICAL` (`Critical Guard`):** Engages `3×` frame decimation (`10 FPS`) to prevent OS-forced app termination or battery overheating.
+
+## 5. Armature export stays off the camera thread
+
+glTF, BVH, and rig JSON are built only after the person taps export. The solver uses flat `FloatArray` buffers and the existing 6 Hz Butterworth filter on landmark positions. The glTF file is a little-endian `ByteBuffer` write. No `WakeLock` and no `WorkManager` job are added for export. A 300-frame glTF write stayed under 50 ms in `ArmatureExportTest` on the host JVM. That number is not a tablet milliamp-hour measurement.

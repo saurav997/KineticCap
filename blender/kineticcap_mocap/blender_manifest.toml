@@ -1,0 +1,10 @@
+schema_version = "1.0.0"
+id = "kineticcap_mocap"
+version = "1.0.0"
+name = "KineticCap Mocap"
+tagline = "Import a KineticCap armature and apply it to a mesh"
+maintainer = "KineticCap"
+type = "add-on"
+tags = ["Animation", "Import-Export"]
+blender_version_min = "4.2.0"
+license = ["SPDX:Apache-2.0"]

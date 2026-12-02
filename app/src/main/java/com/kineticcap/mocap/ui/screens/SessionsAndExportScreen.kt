@@ -38,12 +38,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kineticcap.mocap.data.ExportFormat
+import com.kineticcap.mocap.export.ArmatureExportConfig
 import com.kineticcap.mocap.domain.model.CaptureSession
 import com.kineticcap.mocap.domain.model.Reconstruction
 import com.kineticcap.mocap.ui.MocapUiState
@@ -61,7 +63,7 @@ fun SessionsAndExportScreen(
     onDeleteSession: (CaptureSession) -> Unit,
     onTogglePlayback: () -> Unit,
     onScrubFrame: (Int) -> Unit,
-    onExportSession: (CaptureSession, ExportFormat) -> Unit,
+    onExportSession: (CaptureSession, ExportFormat, ArmatureExportConfig?) -> Unit,
     onProcessViaBackend: (CaptureSession) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -323,6 +325,18 @@ fun SessionsAndExportScreen(
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                ArmatureExportCard(
+                    session = activeSession,
+                    onExport = { format, config -> onExportSession(activeSession, format, config) }
+                )
+                if (uiState.statusBannerMessage != null) {
+                    Text(
+                        text = uiState.statusBannerMessage,
+                        modifier = Modifier.testTag("export_status_banner"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.inkPrimary
+                    )
+                }
                 Text(
                     text = "Export biomechanics files",
                     style = MaterialTheme.typography.titleMedium,
@@ -338,7 +352,7 @@ fun SessionsAndExportScreen(
                     color = c.inkSecondary
                 )
 
-                ExportFormat.entries.forEach { format ->
+                ExportFormat.entries.filter { !it.isBinary && it != ExportFormat.BVH && it != ExportFormat.RIG_JSON }.forEach { format ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -362,7 +376,7 @@ fun SessionsAndExportScreen(
                         }
                         Spacer(Modifier.width(10.dp))
                         Button(
-                            onClick = { onExportSession(activeSession, format) },
+                            onClick = { onExportSession(activeSession, format, null) },
                             colors = ButtonDefaults.buttonColors(containerColor = c.sagittalTeal),
                             shape = RoundedCornerShape(10.dp)
                         ) {
@@ -493,6 +507,68 @@ private fun SessionCardChip(
                 contentDescription = "Delete session ${session.title}",
                 tint = c.inkSecondary
             )
+        }
+    }
+}
+
+@Composable
+private fun ArmatureExportCard(
+    session: CaptureSession,
+    onExport: (ExportFormat, ArmatureExportConfig) -> Unit
+) {
+    val c = KineticTheme.colors
+    var height by remember { mutableStateOf(session.calibration.subjectHeightCm.coerceIn(110f, 230f)) }
+    var format by remember { mutableStateOf(ExportFormat.GLB) }
+    val choices = listOf(ExportFormat.GLB, ExportFormat.BVH, ExportFormat.RIG_JSON)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(c.surfacePanel, RoundedCornerShape(12.dp))
+            .border(1.dp, c.hairline, RoundedCornerShape(12.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text("3D armature and Blender export", style = MaterialTheme.typography.titleMedium, color = c.inkPrimary)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            choices.forEach { choice ->
+                val chosen = choice == format
+                Text(
+                    text = when (choice) {
+                        ExportFormat.GLB -> "glTF/GLB (Recommended)"
+                        ExportFormat.BVH -> "BVH"
+                        else -> "Rig JSON"
+                    },
+                    modifier = Modifier
+                        .testTag("armature_format_${choice.name}")
+                        .clickable { format = choice }
+                        .background(if (chosen) c.sagittalTeal else c.elevatedSurface, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    color = if (chosen) c.onAccent else c.inkSecondary,
+                    style = MaterialTheme.typography.labelMedium
+                )
+            }
+        }
+        Text(
+            text = "Subject height %.0f cm".format(height),
+            modifier = Modifier.testTag("export_height_cm_input"),
+            color = c.inkPrimary,
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Slider(
+            value = height,
+            onValueChange = { height = it },
+            valueRange = 110f..230f,
+            colors = SliderDefaults.colors(thumbColor = c.sagittalTeal, activeTrackColor = c.sagittalTeal)
+        )
+        Button(
+            onClick = {
+                onExport(format, ArmatureExportConfig(subjectHeightCm = height))
+            },
+            modifier = Modifier.testTag("btn_export_armature"),
+            colors = ButtonDefaults.buttonColors(containerColor = c.sagittalTeal),
+            shape = RoundedCornerShape(10.dp)
+        ) {
+            Text("Export and share .${format.extension}", color = c.onAccent)
         }
     }
 }

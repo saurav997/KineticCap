@@ -323,8 +323,8 @@ fun KineticCapRootApp(viewModel: MocapViewModel = viewModel()) {
                                 onDeleteSession = { viewModel.deleteSession(it) },
                                 onTogglePlayback = { viewModel.togglePlayback() },
                                 onScrubFrame = { viewModel.scrubPlaybackFrame(it) },
-                                onExportSession = { session, format ->
-                                    viewModel.exportSession(session, format) { shareIntent ->
+                                onExportSession = { session, format, config ->
+                                    viewModel.exportSession(session, format, config) { shareIntent ->
                                         runCatching {
                                             context.startActivity(Intent.createChooser(shareIntent, "Share ${format.label}"))
                                         }

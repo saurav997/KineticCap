@@ -14,6 +14,7 @@ import com.kineticcap.mocap.camera.CameraPoseController
 import com.kineticcap.mocap.camera.CameraZoom
 import com.kineticcap.mocap.camera.DeviceSensorAndThermalMonitor
 import com.kineticcap.mocap.data.ExportFormat
+import com.kineticcap.mocap.export.ArmatureExportConfig
 import com.kineticcap.mocap.data.SessionRepository
 import com.kineticcap.mocap.data.sync.AccountSyncWorker
 import com.kineticcap.mocap.data.sync.CloudListenHandle
@@ -952,6 +953,7 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
     fun exportSession(
         session: CaptureSession,
         format: ExportFormat,
+        armatureConfig: ArmatureExportConfig? = null,
         onShareIntentReady: (Intent) -> Unit
     ) {
         viewModelScope.launch {
@@ -959,9 +961,17 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
                 val file = repository.exportSessionToFile(
                     session = session,
                     format = format,
-                    butterworthCutoffHz = _uiState.value.settings.butterworthExportCutoffHz
+                    butterworthCutoffHz = _uiState.value.settings.butterworthExportCutoffHz,
+                    armatureConfig = armatureConfig
                 )
-                val snippet = file.useLines { lines -> lines.take(12).joinToString("\n") }
+                val heightCm = armatureConfig?.subjectHeightCm ?: session.calibration.subjectHeightCm
+                val snippet = if (format.isBinary) {
+                    "GLB v2.0 | ${file.length()} bytes | 18 joints | height=%.1f cm | %d frames @ %.1f fps".format(
+                        heightCm, session.frames.size, session.fps
+                    )
+                } else {
+                    file.useLines { lines -> lines.take(12).joinToString("\n") }
+                }
                 _uiState.update {
                     it.copy(
                         lastExportPreviewTitle = "${file.name} (${maxOf(1L, file.length() / 1024)} KB)",

@@ -17,12 +17,13 @@ object BvhExporter {
     fun export(
         session: CaptureSession,
         applyButterworthFilter: Boolean = true,
-        cutoffHz: Float = 6.0f
+        cutoffHz: Float = 6.0f,
+        config: ArmatureExportConfig? = null
     ): String {
         val frames = session.frames
         require(frames.isNotEmpty()) { "Cannot export BVH from an empty session." }
 
-        val hCm = session.calibration.subjectHeightCm.coerceIn(110f, 230f)
+        val hCm = (config?.subjectHeightCm ?: session.calibration.subjectHeightCm).coerceIn(110f, 230f)
         val scale = hCm / 175f
         val fps = session.fps.coerceIn(1f, 240f)
         val frameTime = 1.0 / fps.toDouble()
@@ -42,52 +43,22 @@ object BvhExporter {
         val shankLen = fmt(41.0f * scale)
         val footFwd = fmt(14.5f * scale)
 
-        // Assemble raw 57-channel motion matrix [channel][frame]
+        val clip = ArmaturePoseSolver.solve(
+            session,
+            (config ?: ArmatureExportConfig(subjectHeightCm = hCm, butterworthCutoffHz = cutoffHz))
+                .copy(subjectHeightCm = hCm, applyButterworthFilter = false),
+            ArmatureRest.Standing
+        )
         val rawChannels = Array(EXPECTED_CHANNEL_COUNT) { FloatArray(nRows) }
         for (i in frames.indices) {
-            val a = frames[i].jointAngles
-            // Map OpenSim meters (+X anterior, +Y up, +Z right) -> BVH centimeters (+X left, +Y up, +Z anterior)
-            val row = floatArrayOf(
-                // 1. Hips (6): Xpos, Ypos, Zpos, Zrot(list), Xrot(tilt), Yrot(rot)
-                -a.pelvisTz * 100f, a.pelvisTy * 100f, a.pelvisTx * 100f,
-                a.pelvisList, -a.pelvisTilt, a.pelvisRotation,
-                // 2. Chest (3): lateral, sagittal, axial
-                a.trunkLateralLean, -a.trunkTiltSagittal, a.trunkRotation,
-                // 3. Neck (3)
-                0f, a.trunkTiltSagittal * 0.25f, 0f,
-                // 4. Head (3)
-                0f, 0f, 0f,
-                // 5. LeftCollar (3)
-                0f, 0f, 0f,
-                // 6. LeftUpArm (3): abduction(+Z), flexion(-X), rotation(Y)
-                a.shoulderAbductionLeft, -a.shoulderFlexionLeft, 0f,
-                // 7. LeftLowArm (3): elbow flexion
-                0f, -a.elbowFlexionLeft, 0f,
-                // 8. LeftHand (3)
-                0f, 0f, 0f,
-                // 9. RightCollar (3)
-                0f, 0f, 0f,
-                // 10. RightUpArm (3): abduction(-Z), flexion(-X), rotation(Y)
-                -a.shoulderAbductionRight, -a.shoulderFlexionRight, 0f,
-                // 11. RightLowArm (3)
-                0f, -a.elbowFlexionRight, 0f,
-                // 12. RightHand (3)
-                0f, 0f, 0f,
-                // 13. LeftUpLeg (3): adduction(-Z), flexion(-X), rotation(Y)
-                -a.hipAdductionLeft, -a.hipFlexionLeft, a.hipRotationLeft,
-                // 14. LeftLowLeg (3): knee flexion (+X)
-                0f, a.kneeFlexionLeft, 0f,
-                // 15. LeftFoot (3): ankle dorsiflexion (-X)
-                0f, -a.ankleDorsiflexionLeft, 0f,
-                // 16. RightUpLeg (3): adduction(+Z), flexion(-X), rotation(Y)
-                a.hipAdductionRight, -a.hipFlexionRight, -a.hipRotationRight,
-                // 17. RightLowLeg (3): knee flexion (+X)
-                0f, a.kneeFlexionRight, 0f,
-                // 18. RightFoot (3): ankle dorsiflexion (-X)
-                0f, -a.ankleDorsiflexionRight, 0f
-            )
-            for (ch in 0 until EXPECTED_CHANNEL_COUNT) {
-                rawChannels[ch][i] = row[ch]
+            rawChannels[0][i] = clip.rootTranslationM[i][0] * 100f
+            rawChannels[1][i] = clip.rootTranslationM[i][1] * 100f
+            rawChannels[2][i] = clip.rootTranslationM[i][2] * 100f
+            var channel = 3
+            for (joint in 0 until ArmatureHierarchy.JOINT_COUNT) {
+                val q = clip.localQuat[i].copyOfRange(joint * 4, joint * 4 + 4)
+                val euler = ArmaturePoseSolver.zxyDegrees(q)
+                for (axis in 0..2) rawChannels[channel++][i] = euler[axis]
             }
         }
 
