@@ -37,6 +37,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.kineticcap.mocap.domain.model.PoseModelChoice
 import com.kineticcap.mocap.ui.MocapUiState
 import com.kineticcap.mocap.ui.components.PoseGoniometerCanvas
+import com.kineticcap.mocap.ui.components.rememberMocapPreview
 import com.kineticcap.mocap.ui.theme.KineticPalette
 import com.kineticcap.mocap.ui.theme.TabularTelemetryStyle
 import java.util.Locale
@@ -50,6 +51,7 @@ fun CalibrationScreen(
     onStopCamera: (PreviewView) -> Unit,
     onUpdateAnthropometrics: (heightCm: Float, massKg: Float) -> Unit,
     onRunNeutralCalibration: () -> Unit,
+    onPinchZoom: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -68,12 +70,12 @@ fun CalibrationScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text(
-            text = "Subject & camera calibration",
+            text = "Set up",
             style = MaterialTheme.typography.headlineSmall,
             color = KineticPalette.CalibrationChalk
         )
         Text(
-            text = "Aligns vertical gravity from phone sensors, reads camera focal length, and scales the 43-marker musculoskeletal model to the subject.",
+            text = "Height, a level phone, then one still stance. That is the whole setup.",
             style = MaterialTheme.typography.bodyMedium,
             color = KineticPalette.MutedSteel
         )
@@ -214,15 +216,7 @@ fun CalibrationScreen(
             ) {
                 if (useCameraFeed) {
                     key(uiState.settings.useFrontCamera, uiState.settings.captureQuality) {
-                        val previewView = remember {
-                            PreviewView(context).apply {
-                                implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-                                scaleType = PreviewView.ScaleType.FILL_CENTER
-                                clipChildren = true
-                                outlineProvider = android.view.ViewOutlineProvider.BOUNDS
-                                clipToOutline = true
-                            }
-                        }
+                        val previewView = rememberMocapPreview(context, onPinchZoom)
                         DisposableEffect(lifecycleOwner, previewView) {
                             onBindPreviewView(lifecycleOwner, previewView)
                             onDispose { onStopCamera(previewView) }

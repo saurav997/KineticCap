@@ -1,7 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.KineticCap" parent="android:Theme.Material.NoActionBar">
-        <item name="android:statusBarColor">#10161D</item>
-        <item name="android:navigationBarColor">#10161D</item>
+    <style name="Theme.KineticCap" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/night</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_ring</item>
+        <item name="postSplashScreenTheme">@style/Theme.KineticCap.Main</item>
+    </style>
+
+    <style name="Theme.KineticCap.Main" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">@color/night</item>
+        <item name="android:navigationBarColor">@color/night</item>
+        <item name="android:windowBackground">@color/night</item>
     </style>
 </resources>

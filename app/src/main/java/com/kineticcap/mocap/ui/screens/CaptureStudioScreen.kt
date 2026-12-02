@@ -30,6 +30,8 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -43,6 +45,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -51,11 +54,14 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.kineticcap.mocap.camera.CameraZoom
 import com.kineticcap.mocap.domain.model.JointAngles
 import com.kineticcap.mocap.domain.model.PoseModelChoice
 import com.kineticcap.mocap.domain.model.SimulatedMovementPreset
 import com.kineticcap.mocap.ui.MocapUiState
+import com.kineticcap.mocap.ui.components.rememberMocapPreview
 import com.kineticcap.mocap.ui.components.PoseGoniometerCanvas
+import com.kineticcap.mocap.ui.theme.AngleHeroStyle
 import com.kineticcap.mocap.ui.theme.KineticPalette
 import com.kineticcap.mocap.ui.theme.TabularTelemetryStyle
 import java.util.Locale
@@ -77,6 +83,8 @@ fun CaptureStudioScreen(
     onSelectModelChoice: (PoseModelChoice) -> Unit,
     onToggleRecording: () -> Unit,
     onSelectPreset: (SimulatedMovementPreset) -> Unit,
+    onLinearZoom: (Float) -> Unit,
+    onPinchZoom: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val configuration = LocalConfiguration.current
@@ -94,6 +102,7 @@ fun CaptureStudioScreen(
                 onBindPreviewView = onBindPreviewView,
                 onStopCamera = onStopCamera,
                 onSelectModelChoice = onSelectModelChoice,
+                onPinchZoom = onPinchZoom,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
@@ -104,6 +113,7 @@ fun CaptureStudioScreen(
                 onSelectModelChoice = onSelectModelChoice,
                 onToggleRecording = onToggleRecording,
                 onSelectPreset = onSelectPreset,
+                onLinearZoom = onLinearZoom,
                 modifier = Modifier
                     .width(292.dp)
                     .fillMaxHeight()
@@ -126,6 +136,7 @@ fun CaptureStudioScreen(
                 onBindPreviewView = onBindPreviewView,
                 onStopCamera = onStopCamera,
                 onSelectModelChoice = onSelectModelChoice,
+                onPinchZoom = onPinchZoom,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
@@ -133,7 +144,8 @@ fun CaptureStudioScreen(
             PortraitCaptureControlDock(
                 uiState = uiState,
                 onToggleRecording = onToggleRecording,
-                onSelectPreset = onSelectPreset
+                onSelectPreset = onSelectPreset,
+                onLinearZoom = onLinearZoom
             )
         }
     }
@@ -269,6 +281,7 @@ private fun ViewportPanel(
     onBindPreviewView: (LifecycleOwner, PreviewView) -> Unit,
     onStopCamera: (PreviewView) -> Unit,
     onSelectModelChoice: (PoseModelChoice) -> Unit,
+    onPinchZoom: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -283,15 +296,7 @@ private fun ViewportPanel(
     ) {
         if (useCameraFeed) {
             key(uiState.settings.useFrontCamera, uiState.settings.captureQuality) {
-                val previewView = remember {
-                    PreviewView(context).apply {
-                        implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-                        scaleType = PreviewView.ScaleType.FILL_CENTER
-                        clipChildren = true
-                        outlineProvider = android.view.ViewOutlineProvider.BOUNDS
-                        clipToOutline = true
-                    }
-                }
+                val previewView = rememberMocapPreview(context, onPinchZoom)
                 DisposableEffect(lifecycleOwner, previewView) {
                     onBindPreviewView(lifecycleOwner, previewView)
                     onDispose { onStopCamera(previewView) }
@@ -445,12 +450,6 @@ private fun MovementPresetStrip(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = if (isTwinMode) "Twin motion:" else "Trial tag:",
-            style = MaterialTheme.typography.bodySmall,
-            color = KineticPalette.MutedSteel,
-            modifier = Modifier.padding(end = 2.dp)
-        )
         SimulatedMovementPreset.entries.forEach { preset ->
             val selected = activePreset == preset
             Box(
@@ -482,7 +481,8 @@ private fun MovementPresetStrip(
 private fun PortraitCaptureControlDock(
     uiState: MocapUiState,
     onToggleRecording: () -> Unit,
-    onSelectPreset: (SimulatedMovementPreset) -> Unit
+    onSelectPreset: (SimulatedMovementPreset) -> Unit,
+    onLinearZoom: (Float) -> Unit
 ) {
     val angles = uiState.liveFrame?.jointAngles ?: JointAngles()
     val isTwin = uiState.settings.modelChoice == PoseModelChoice.BIOMECH_SIMULATOR
@@ -495,20 +495,18 @@ private fun PortraitCaptureControlDock(
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Live bilateral goniometer strip
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            BilateralReadoutCell("Knee flex", angles.kneeFlexionRight, angles.kneeFlexionLeft, Modifier.widthIn(min = 104.dp))
-            BilateralReadoutCell("Hip flex", angles.hipFlexionRight, angles.hipFlexionLeft, Modifier.widthIn(min = 104.dp))
-            BilateralReadoutCell("Ankle dorsi", angles.ankleDorsiflexionRight, angles.ankleDorsiflexionLeft, Modifier.widthIn(min = 104.dp))
-            BilateralReadoutCell("Elbow flex", angles.elbowFlexionRight, angles.elbowFlexionLeft, Modifier.widthIn(min = 104.dp))
-            SingleReadoutCell("Trunk lean", -angles.trunkTiltSagittal, modifier = Modifier.widthIn(min = 84.dp))
-            SingleReadoutCell("Symmetry", angles.kneeSymmetryIndex, unit = "%", modifier = Modifier.widthIn(min = 84.dp))
-        }
+        KneeHero(angles.kneeFlexionRight, angles.kneeFlexionLeft)
+        Text(
+            text = String.format(
+                Locale.US,
+                "Hip %.0f°    Ankle %.0f°    Trunk %.0f°",
+                cleanZeroDeg(angles.hipFlexionRight),
+                cleanZeroDeg(angles.ankleDorsiflexionRight),
+                cleanZeroDeg(-angles.trunkTiltSagittal)
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = KineticPalette.MutedSteel
+        )
 
         MovementPresetStrip(
             activePreset = uiState.activePreset,
@@ -516,49 +514,24 @@ private fun PortraitCaptureControlDock(
             onSelectPreset = onSelectPreset
         )
 
-        // Primary Record Trigger Row
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column {
-                Text(
-                    text = if (uiState.calibration.isCalibrated) {
-                        String.format(Locale.US, "Scaled %.0f cm", uiState.calibration.subjectHeightCm)
-                    } else {
-                        String.format(Locale.US, "Default %.0f cm", uiState.calibration.subjectHeightCm)
-                    },
-                    style = TabularTelemetryStyle.copy(fontSize = 13.sp)
-                )
-                Text(
-                    text = String.format(Locale.US, "Thermal: %s", uiState.telemetry.thermalStatusLabel),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = KineticPalette.MutedSteel
-                )
-            }
+        ZoomRow(zoom = uiState.cameraZoom, onLinearZoom = onLinearZoom)
 
-            RecordTriggerButton(
-                isRecording = uiState.isRecording,
-                onClick = onToggleRecording
-            )
-
-            Column(horizontalAlignment = Alignment.End) {
-                val confPct = (uiState.liveFrame?.meanConfidence ?: 0f) * 100f
-                Text(
-                    text = String.format(Locale.US, "Confidence %.0f%%", confPct),
-                    style = TabularTelemetryStyle.copy(
-                        fontSize = 13.sp,
-                        color = if (confPct >= 30f) KineticPalette.TrackingLocked else KineticPalette.MutedSteel
-                    )
-                )
-                Text(
-                    text = "${uiState.liveFrame?.openCapMarkers43?.size ?: 0} markers active",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = KineticPalette.MutedSteel
-                )
-            }
-        }
+        RecordTriggerButton(
+            isRecording = uiState.isRecording,
+            onClick = onToggleRecording,
+            modifier = Modifier.align(Alignment.CenterHorizontally)
+        )
+        Text(
+            text = String.format(
+                Locale.US,
+                "%.0f fps, %s",
+                uiState.telemetry.currentFps,
+                uiState.telemetry.thermalStatusLabel.lowercase(Locale.US)
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = KineticPalette.MutedSteel,
+            modifier = Modifier.align(Alignment.CenterHorizontally)
+        )
     }
 }
 
@@ -569,6 +542,7 @@ private fun LandscapeInstrumentSidePanel(
     onSelectModelChoice: (PoseModelChoice) -> Unit,
     onToggleRecording: () -> Unit,
     onSelectPreset: (SimulatedMovementPreset) -> Unit,
+    onLinearZoom: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val angles = uiState.liveFrame?.jointAngles ?: JointAngles()
@@ -618,6 +592,8 @@ private fun LandscapeInstrumentSidePanel(
             onSelectPreset = onSelectPreset
         )
 
+        ZoomRow(zoom = uiState.cameraZoom, onLinearZoom = onLinearZoom)
+
         BilateralReadoutCell("Knee flexion", angles.kneeFlexionRight, angles.kneeFlexionLeft, Modifier.fillMaxWidth())
         BilateralReadoutCell("Hip flexion", angles.hipFlexionRight, angles.hipFlexionLeft, Modifier.fillMaxWidth())
         BilateralReadoutCell("Ankle dorsi", angles.ankleDorsiflexionRight, angles.ankleDorsiflexionLeft, Modifier.fillMaxWidth())
@@ -635,6 +611,75 @@ private fun LandscapeInstrumentSidePanel(
         Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             RecordTriggerButton(isRecording = uiState.isRecording, onClick = onToggleRecording)
         }
+    }
+}
+
+@Composable
+private fun ZoomRow(zoom: CameraZoom, onLinearZoom: (Float) -> Unit) {
+    Column(modifier = Modifier.fillMaxWidth().testTag("camera_zoom")) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Wide",
+                style = MaterialTheme.typography.bodySmall,
+                color = KineticPalette.MutedSteel
+            )
+            Text(
+                text = if (!zoom.canZoom) {
+                    "Fixed lens"
+                } else if (zoom.isWidest) {
+                    "Widest view"
+                } else {
+                    String.format(Locale.US, "%.1f×", zoom.ratio)
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = KineticPalette.CalibrationChalk
+            )
+        }
+        Slider(
+            value = zoom.linear.coerceIn(0f, 1f),
+            onValueChange = onLinearZoom,
+            enabled = zoom.canZoom,
+            valueRange = 0f..1f,
+            colors = SliderDefaults.colors(
+                thumbColor = KineticPalette.CalibrationChalk,
+                activeTrackColor = KineticPalette.SagittalTeal,
+                inactiveTrackColor = KineticPalette.ElevatedInstrument
+            )
+        )
+    }
+}
+
+@Composable
+private fun KneeHero(rightDeg: Float, leftDeg: Float) {
+    val useRight = kotlin.math.abs(rightDeg) >= kotlin.math.abs(leftDeg)
+    val shown = cleanZeroDeg(if (useRight) rightDeg else leftDeg)
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = if (useRight) "Right knee" else "Left knee",
+            style = MaterialTheme.typography.bodyMedium,
+            color = KineticPalette.MutedSteel
+        )
+        Text(
+            text = "${shown.toInt()}°",
+            style = AngleHeroStyle,
+            color = if (useRight) KineticPalette.SagittalTeal else KineticPalette.ContralateralAmber
+        )
+        Text(
+            text = String.format(
+                Locale.US,
+                "Right %.0f°    Left %.0f°",
+                cleanZeroDeg(rightDeg),
+                cleanZeroDeg(leftDeg)
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = KineticPalette.MutedSteel
+        )
     }
 }
 
@@ -702,30 +747,37 @@ private fun SingleReadoutCell(
 @Composable
 private fun RecordTriggerButton(
     isRecording: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val label = if (isRecording) "Stop and save recording" else "Start motion recording"
-    Button(
-        onClick = onClick,
-        colors = ButtonDefaults.buttonColors(
-            containerColor = if (isRecording) KineticPalette.RecordingSignal else KineticPalette.SagittalTeal
-        ),
-        shape = RoundedCornerShape(24.dp),
-        modifier = Modifier
-            .height(46.dp)
-            .semantics { contentDescription = label }
+    val label = if (isRecording) "Save" else "Record"
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Icon(
-            imageVector = if (isRecording) Icons.Default.Stop else Icons.Default.FiberManualRecord,
-            contentDescription = null,
-            tint = if (isRecording) KineticPalette.CalibrationChalk else KineticPalette.ObsidianSlate,
-            modifier = Modifier.size(18.dp)
-        )
-        Spacer(Modifier.width(8.dp))
+        Button(
+            onClick = onClick,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (isRecording) KineticPalette.RecordingSignal else KineticPalette.CalibrationChalk
+            ),
+            shape = CircleShape,
+            modifier = Modifier
+                .size(76.dp)
+                .semantics { contentDescription = label },
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
+        ) {
+            Icon(
+                imageVector = if (isRecording) Icons.Default.Stop else Icons.Default.FiberManualRecord,
+                contentDescription = null,
+                tint = if (isRecording) KineticPalette.CalibrationChalk else KineticPalette.ObsidianSlate,
+                modifier = Modifier.size(28.dp)
+            )
+        }
         Text(
-            text = if (isRecording) "Save session" else "Record session",
-            color = if (isRecording) KineticPalette.CalibrationChalk else KineticPalette.ObsidianSlate,
-            style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp)
+            text = label,
+            color = KineticPalette.CalibrationChalk,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(top = 8.dp)
         )
     }
 }
