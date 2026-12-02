@@ -18,7 +18,7 @@ class ReadmeAndWayfinderSkillTest {
         val skill = skillFile.readText()
 
         val imageLinks = Regex("""!\[[^\]]*]\(([^)]+)\)""").findAll(readme).map { it.groupValues[1] }.toList()
-        assertTrue("README needs the five generated shots", imageLinks.size >= 5)
+        assertTrue("README needs the generated studio shots", imageLinks.size >= 4)
         imageLinks.forEach { link ->
             val path = link.substringBefore("?").replace('\\', '/')
             val image = File(root, path)
@@ -27,11 +27,17 @@ class ReadmeAndWayfinderSkillTest {
         }
 
         listOf(
-            "Record, Setup, Sessions, Guide, and Settings",
+            "Record, Setup, Sessions, and Settings",
+            "Daylight lab",
+            "Night studio",
             "joint armature overlay",
             "#19B3A6",
             "#F08C3A",
             "goniometer arcs",
+            "Two phones",
+            "kineticcap://join?v=1&trialId=",
+            "Two-phone DLT",
+            "tutorial overlay",
             "MediaPipe Lite",
             "MediaPipe Full",
             "MediaPipe Heavy",
@@ -49,7 +55,6 @@ class ReadmeAndWayfinderSkillTest {
             ".csv",
             ".json",
             "local Python processing server",
-            "in-app guide",
             "ring eases down",
             "name walks into the spot it left"
         ).forEach { phrase ->

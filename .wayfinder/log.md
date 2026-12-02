@@ -263,6 +263,23 @@
 
 **Next:** Proceed to next product priorities: (1) Firebase `app/google-services.json` provisioning + two-device live account sync test (`docs/FIREBASE_SETUP.md`), (2) phone-width layout & front-camera pinch check, and (3) core research backlog (trained OpenCap LSTM/enhancer ONNX model replacing anthropometric 43-marker synthesis, constrained OpenSim multibody IK solver, and synchronized session MP4 video recording).
 
+## 2026-12-02 05:05 — Two-phone QR DLT triangulation, Daylight/Night UI revamp, and interactive tutorial overlays
+
+**Agent:** Orchestrator
+**Type:** feat
+**Summary:** Implemented on-device two-phone QR + DNS-SD DLT 3D triangulation (`doc/triangulation_spec.md`), revamped the entire UI with Daylight lab (bright) and Night studio (dark) themes plus interactive OpenCap tutorial overlays replacing the static Guide tab, and wired immediate Room-to-Firebase outbox draining.
+
+**Details:**
+- Implemented `com.kineticcap.mocap.multiview` per `doc/triangulation_spec.md` §§1–10: SoA `PoseStreamSoA` + little-endian `KC2V` binary codec + strict `JoinQrCodec` (`kineticcap://join?v=1&trialId=<uuid>`), zero-alloc 64-bit 4×4 Jacobi SVD & Hartley-normalized 8-point Essential Matrix solver (`MultiviewLinearAlgebra`), 6-Hz Butterworth velocity cross-correlation + parabolic sub-frame sync + 5° IMU rig-movement guard + metric OpenSim axis alignment (`MultiviewTriangulator`), ZXing offline QR encoder/decoder (`QrPairingHelper`), and `_kineticcap._tcp` DNS-SD + TCP coordinator + 3-second pre-roll landmark ring (`TwoPhoneCoordinator`).
+- Updated Python oracle `backend/opencap_pipeline.py::synchronize_streams` to match the 6-Hz Butterworth + parabolic sub-frame float definition (`doc/triangulation_spec.md` §6.2).
+- Revamped frontend via `/frontend-design`: dual semantic token system (`DaylightLabColors` `#F4F7FA`/`#FFFFFF` & `NightStudioColors` `#12151B`/`#1A1E27` + `Match device`), removed standalone `GuideScreen.kt` (`Record`, `Setup`, `Sessions`, `Settings` 4-stop chrome), and built `MocapTutorialOverlay.kt` with live screen-driving OpenCap walkthrough + schematic rig/sync diagrams + persistent Settings `Tutorial mode`.
+- Upgraded `SessionRepository`, `SyncModels`, and Room `KineticDatabase` (v2) to carry `trialId` + `reconstruction` (`TwoPhoneDlt` vs `Monocular`), keep guest monocular backups local-only (`enqueueCloudSync = false`), and immediately drain `OutboxDrainer` to Firebase Firestore whenever signed in and online.
+- Consolidated engineering specifications into `doc/` (`triangulation_spec.md`, `Android_OpenCap_Spec.md`, `FIREBASE_SETUP.md`, reports).
+- Verified `38/38` JVM/Robolectric tests (including all 8 JVM code-gate tests in `MultiviewTriangulationTest`), `4/4` Python oracle tests (Tests 9–10), `:app:lintDebug` (`0` errors), and `4/4` physical-device instrumentation tests (`RealDevicePipelineInstrumentationTest` + revamped `UiTreeWalkTest`) plus cold-start visual verification on Samsung `SM_X406B` (`R5GL70YS0LX`).
+- Files touched: `doc/*`, `app/build.gradle.kts`, `app/src/main/AndroidManifest.xml`, `app/src/main/java/com/kineticcap/mocap/multiview/*`, `domain/model/PoseModels.kt`, `biomechanics/GravityAligner.kt`, `data/*`, `MainActivity.kt`, `ui/**`, `app/src/test/**`, `app/src/androidTest/**`, `backend/*`, `README.md`, `.wayfinder/log.md`.
+
+**Next:** Provision `app/google-services.json` per `doc/FIREBASE_SETUP.md` for live cloud account testing, attach a second Android phone for hardware two-device Wi-Fi QR tests (§9 Tests 11–12), and tackle the remaining research backlog (trained marker augmenter, constrained OpenSim Scale/IK, and session video).
+
 ## 2026-12-02 04:05 — Two-phone triangulation spec
 
 **Agent:** Researcher

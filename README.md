@@ -1,18 +1,20 @@
 # KineticCap
 
-KineticCap is an open-source Android app for markerless motion capture. A person stands in frame, the phone estimates a 3D pose on the device, and the screen draws a joint armature over the body with a live knee number.
+KineticCap is an open-source Android studio for markerless motion capture and 3D joint biomechanics. Stand in frame with one phone for instant monocular tracking, or pair **Two phones** over local Wi-Fi via a single QR scan for Stanford OpenCap-style multi-view DLT 3D triangulation directly on the hub phone's CPU.
 
 ## Technology Stack
 
-- Kotlin and Jetpack Compose, `minSdk` 26, Java 17
-- CameraX 1.4.1 with Camera2 intrinsics
-- MediaPipe Tasks Vision 0.10.21
-- ONNX Runtime Android 1.32.0
+- Kotlin and Jetpack Compose, `minSdk` 26, Java 17 (`Daylight lab` bright mode, `Night studio` dark mode, and `Match device`)
+- CameraX 1.4.1 with Camera2 physical lens intrinsics & widest-FOV zoom lock
+- MediaPipe Tasks Vision 0.10.21 (`Lite`, `Full`, and `Heavy` fallback)
+- ONNX Runtime Android 1.32.0 (`RTMPose-m` SimCC + NNAPI / XNNPACK)
+- On-device Two-Phone DLT 3D Solver (`com.kineticcap.mocap.multiview` — ZXing QR pairing, `_kineticcap._tcp` DNS-SD, `KC2V` binary transport, 6-Hz Butterworth sub-frame velocity sync, 8-point Essential Matrix, and 4×4 Jacobi SVD)
+- Offline-first Room + WorkManager + Firebase Auth/Firestore sync (`com.kineticcap.mocap.data.sync`)
 - Optional local Python service in `backend/`
 
 ## Project Architecture
 
-The phone captures video, runs a pose model, smooths landmarks, and computes joint angles. Record shows the camera with the armature. Setup stores height, mass, and a neutral stance. Sessions keeps trials and writes export files. Guide explains the gestures. Settings chooses the model, the delegate, and the capture size. An optional Python process can accept a posted session for multi-view math. It does not replace the on-device path.
+The app has four focused destinations: Record, Setup, Sessions, and Settings. Instead of a static help tab, an interactive **tutorial overlay** launches on first open (and whenever **Tutorial mode** or the header tour button is tapped) to guide the user step by step across live screens through tripod placement, motionless neutral calibration, two-phone QR pairing, single arm-raise synchronization, and OpenSim export.
 
 ## Getting Started
 
@@ -22,7 +24,7 @@ Install Temurin 17 and an Android SDK that can build `compileSdk` 37. From the r
 gradlew.bat :app:assembleDebug
 ```
 
-The debug APK is `app/build/outputs/apk/debug/app-debug.apk`. Python checks, when you want the optional server covered, are:
+The debug APK is `app/build/outputs/apk/debug/app-debug.apk`. Python oracle and server checks run with:
 
 ```bat
 python -m unittest discover -s backend/tests -v
@@ -30,33 +32,34 @@ python -m unittest discover -s backend/tests -v
 
 ## Project Structure
 
-- `app/src/main/java/com/kineticcap/mocap/` — Android app
-- `app/src/main/java/com/kineticcap/mocap/ui/` — Record, Setup, Sessions, Guide, Settings
-- `app/src/main/java/com/kineticcap/mocap/export/` — `.trc`, `.mot`, `.bvh`, `.csv`, and `.json`
-- `backend/` — optional local Python processing server
-- `doc/` — specifications and setup guides, including `doc/triangulation_spec.md`
-- `docs/readme/` — generated pictures of the app in use
-- `.cursor/skills/wayfinder/SKILL.md` — local change log plus this README
+- `app/src/main/java/com/kineticcap/mocap/` — Android application root
+- `app/src/main/java/com/kineticcap/mocap/multiview/` — On-device two-phone QR, DNS-SD, `KC2V` wire codec, sub-frame sync, and 4×4 SVD DLT solver (`doc/triangulation_spec.md`)
+- `app/src/main/java/com/kineticcap/mocap/ui/` — Record, Setup, Sessions, Settings, `Daylight lab` / `Night studio` theme tokens, and interactive `MocapTutorialOverlay`
+- `app/src/main/java/com/kineticcap/mocap/data/sync/` — Room ledger, exponential-backoff outbox drainer, and immediate + periodic Firebase Firestore sync
+- `app/src/main/java/com/kineticcap/mocap/export/` — `.trc`, `.mot`, `.bvh`, `.csv`, and `.json` exporters
+- `backend/` — optional local Python processing server & test oracle
+- `doc/` — living engineering specifications (`Android_OpenCap_Spec.md`, `triangulation_spec.md`, `FIREBASE_SETUP.md`, validation & research reports)
+- `.cursor/skills/wayfinder/SKILL.md` & `.agent/skills/wayfinder/SKILL.md` — local change logger synchronized with this README
 
 ## Key Features
 
-The five stops are Record, Setup, Sessions, Guide, and Settings.
+- **Four clean studio stops:** Record, Setup, Sessions, and Settings, styled in both **Daylight lab** (bright clinical white `#F4F7FA` / `#FFFFFF`) and **Night studio** (anodized optical slate `#12151B` / `#1A1E27`).
+- **Live anatomical goniometer:** Record renders a joint armature overlay painting the right limb teal `#19B3A6` and the left limb amber `#F08C3A`, with goniometer arcs at the joints and a serif knee hero readout. Pose engines include MediaPipe Lite, MediaPipe Full, MediaPipe Heavy (falls back to Full when unstaged), RTMPose-m via ONNX, and the kinematic reference twin.
+- **Widest optical framing:** Both front and rear cameras open at the widest field of view that lens facing supports. In `Single phone` mode, Pinch zooms the preview and the `Wide` slider adjusts framing.
+- **Two-phone QR + DNS-SD 3D triangulation (`Two phones` mode on Record):**
+  - Hub mints one UUID `trialId` and displays `kineticcap://join?v=1&trialId=<uuid>` as an on-device ZXing QR code while advertising `_kineticcap._tcp` with TXT `trialId`.
+  - Guest scans the QR (or pastes the UUID fallback) and connects strictly to the matching `trialId` advert over Wi-Fi. Both phones lock rear widest zoom so camera matrix `K` stays fixed.
+  - Either phone taps Record; both start together when the second phone taps Record, keeping a 3-second pre-roll landmark ring buffer so an early arm raise is preserved.
+  - Facing the hub and raising both arms once locks sub-frame temporal alignment via 6-Hz Butterworth vertical velocity cross-correlation + parabolic refinement (`>= 0.4` lock gate) alongside a `5°` IMU tripod-movement guard.
+  - Tapping Save on either phone stops both, streams a compact little-endian `KC2V` binary array to the hub, solves metric 3D coordinates (`Two-phone DLT`) off the camera thread, and opens the trial in Sessions.
+- **Interactive OpenCap tutorial overlay:** Walks new users (or anyone enabling Tutorial mode in Settings) step by step across Setup, Record, Sessions, and Settings with schematic rig & velocity-sync diagrams.
+- **Motionless calibration & OpenSim exports:** Setup captures height and mass plus a 3-second standing neutral pose so standing angles start near zero. Sessions replays trials with scrubbable bilateral waveforms and exports `.trc`, `.mot`, `.bvh`, `.csv`, and `.json`, or posts to an optional local Python processing server.
+- **Signature opening:** On launch, the splash ring eases down and the name walks into the spot it left (respecting system reduced-motion settings).
+- **Seamless offline + Firebase multi-device sync:** Settings supports Email/Password accounts (`doc/FIREBASE_SETUP.md`). Room is the primary local store; changes save offline into `OutboxDrainer`, drain immediately to Firestore (`users/{uid}/sessions/{id}` and `users/{uid}/settings/pipeline`) whenever signed in and online (including `TwoPhoneDlt` `trialId` & `reconstruction` metadata, while keeping guest monocular backups local-only), and apply remote snapshots across signed-in devices. Pose frames remain private on the recording phone.
 
-Record is a live pose view. A joint armature overlay paints the right limb teal `#19B3A6` and the left limb amber `#F08C3A`, with goniometer arcs at the joints and the knee as the large number. Pose choices are MediaPipe Lite, MediaPipe Full, MediaPipe Heavy (falls back to Full when the Heavy asset is not staged), RTMPose-m via ONNX, and the kinematic reference twin.
+![Daylight lab bright mode on Samsung SM_X406B showing Two-phone 3D triangulation QR pairing and editorial serif knee readout](docs/device_screens/16_daylight_lab_hub_qr.png)
 
-The front camera and the back camera each open at the widest field of view that facing can make. Pinch zooms the preview. The Record slider runs from Wide to a closer view.
-
-Setup asks for height and mass, then a neutral pose so later angles start near zero.
-
-Sessions exports a trial as `.trc`, `.mot`, `.bvh`, `.csv`, and `.json`.
-
-An optional local Python processing server can take a session for offline multi-view work.
-
-The in-app guide lists the gestures and grows when a feature ships (`TutorialCatalog`, workflow `update-tutorial`).
-
-The opening plays on every launch. The ring eases down and the name walks into the spot it left.
-
-Settings lets a person create an account with email and a password. Room on the phone is the copy that recording uses. Session files already on the phone are copied into Room once. With no network, and with no Firebase file, capture still works. Offline writes wait in an outbox and sync when the phone is online. While signed in, the phone listens for that account's session metadata, settings, and the lightweight knee result, and a newer snapshot updates Room and the session list. Pose frames stay on the phone that recorded them. The Settings screen shows whether the phone is offline with changes waiting, syncing, or synced.
+![Night studio dark mode on Samsung SM_X406B showing the interactive OpenCap multidevice tutorial overlay over Record](docs/device_screens/15_two_phone_tutorial_step.png)
 
 ![A person squatting while Record draws a teal and amber joint armature](docs/readme/record.jpg)
 
@@ -64,29 +67,26 @@ Settings lets a person create an account with email and a password. Room on the 
 
 ![A person reviewing Sessions, with a squat replay and a knee waveform](docs/readme/sessions.jpg)
 
-![A person reading the Guide](docs/readme/guide.jpg)
-
 ![A person changing Settings](docs/readme/settings.jpg)
 
 ## Development Workflow
 
-Work on `master`. Log meaningful changes with the Wayfinder skill in this repo. That invocation updates `.wayfinder/log.md` and this README in the same pass. Do not tag `v1.0.0-mvp` until a tablet run of `RealDevicePipelineInstrumentationTest` is green. Push only when asked. The GitHub account for this project is `saurav997`.
-
-## Coding Standards
-
-Kotlin stays in the package layout above. User-facing copy is sentence case. Teal and amber are limb colors, not chrome. A new screen is a `UiDestination` and needs a guide step.
+Work on `master` under GitHub account `saurav997`. Every meaningful change invokes the Wayfinder skill, updating `.wayfinder/log.md` and `README.md` (`## Wayfinder notes`) in the same pass.
 
 ## Testing
 
-JVM tests live in `app/src/test`. `TutorialCatalogTest` checks that every stop has a guide step. `CameraZoomMathTest` checks pinch limits. `ReadmeAndWayfinderSkillTest` checks this file and the Wayfinder skill. `UiTreeWalkTest` is the on-device walk of the five stops. Python tests live in `backend/tests`.
-
-```bat
-gradlew.bat :app:testDebugUnitTest --tests com.kineticcap.mocap.ReadmeAndWayfinderSkillTest
-```
-
-## Contributing
-
-Match the surrounding Kotlin. Add a guide step for a new user-facing feature by running the `update-tutorial` workflow with `args.feature`. Keep the README phrases in Key Features true when behavior changes.
+- **Python oracle & server (`backend/tests`):**
+  ```bat
+  python -m unittest discover -s backend/tests -v
+  ```
+- **Android JVM & Robolectric (`app/src/test`):** `MultiviewTriangulationTest` (all 8 JVM code-gate checks from `doc/triangulation_spec.md` §9 + ZXing QR + TCP `KC2V` loopback), `AccountSyncTest`, `BiomechanicsAndKinematicsTest`, `ExportersAndOnnxPipelineTest`, `SignalFilteringAndOverlayTest`, `CameraZoomMathTest`, `TutorialCatalogTest`, and `ReadmeAndWayfinderSkillTest`.
+  ```bat
+  gradlew.bat :app:testDebugUnitTest
+  ```
+- **Connected Android hardware (`app/src/androidTest`):** `RealDevicePipelineInstrumentationTest` and `UiTreeWalkTest`.
+  ```bat
+  gradlew.bat :app:connectedDebugAndroidTest
+  ```
 
 ## License
 
@@ -99,7 +99,6 @@ These are not finished and are not shipped:
 - trained marker augmenter is not finished.
 - real OpenSim scale and IK is not finished.
 - session video is not finished.
-- two-phone sync and in-app triangulation is not finished. The spec is `doc/triangulation_spec.md`.
 
 ## Wayfinder notes
 
@@ -107,5 +106,4 @@ These are not finished and are not shipped:
 - 2026-12-02 03:20 — Email accounts sync through an offline outbox. Room is the local copy. Firebase skills and android-battery-optimizer were not on the quality bar, so the local Wayfinder logger and the repo workflow runner were used. The six roles continued their predecessors and were told to read the latest Wayfinder entries first.
 - 2026-12-02 03:30 — Existing session files are copied into Room once, and a signed-in phone applies the account's Firestore snapshot into Room and the session list. The same six roles continue their predecessors and still read the latest Wayfinder entries first.
 - 2026-12-02 04:24 — Fixed RTMPose-m SimCC peak-confidence gating in `OnnxRtmPoseEngine` and verified all 31 JVM tests, 4 Python backend tests, and all 4 physical-device instrumentation tests passing on Samsung `SM_X406B`.
-- 2026-12-02 04:05 — Two-phone triangulation is specified and not built. The spec is `docs/MULTICAMERA_ANDROID_SPEC.md`.
-- 2026-12-02 04:40 — The triangulation contract is `doc/triangulation_spec.md`. A QR code shares one trial id. The solve runs on the phone CPU. Documentation markdown now lives in `doc/`.
+- 2026-12-02 05:05 — Implemented on-device two-phone QR + DNS-SD DLT 3D triangulation (`doc/triangulation_spec.md`), revamped the entire UI with Daylight lab (bright) and Night studio (dark) themes plus interactive OpenCap tutorial overlays replacing the static Guide tab, and wired immediate Room-to-Firebase outbox draining.
