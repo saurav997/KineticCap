@@ -11,6 +11,7 @@ import androidx.lifecycle.viewModelScope
 import com.kineticcap.mocap.biomechanics.GravityAligner
 import com.kineticcap.mocap.biomechanics.JointAngleCalculator
 import com.kineticcap.mocap.camera.CameraPoseController
+import com.kineticcap.mocap.camera.CameraZoom
 import com.kineticcap.mocap.camera.DeviceSensorAndThermalMonitor
 import com.kineticcap.mocap.data.ExportFormat
 import com.kineticcap.mocap.data.SessionRepository
@@ -46,6 +47,7 @@ data class MocapUiState(
     val isLiveMirrored: Boolean = false,
     val telemetry: PerformanceTelemetry = PerformanceTelemetry(),
     val cameraPermissionGranted: Boolean = false,
+    val cameraZoom: CameraZoom = CameraZoom(),
     val activePreset: SimulatedMovementPreset = SimulatedMovementPreset.DEEP_SQUAT,
     val isRecording: Boolean = false,
     val recordingElapsedMs: Long = 0L,
@@ -101,6 +103,9 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
 
     private val cameraController = CameraPoseController(
         context = appContext,
+        onZoomChanged = { zoom ->
+            _uiState.update { it.copy(cameraZoom = zoom) }
+        },
         onIntrinsicsAvailable = { intrinsics ->
             sensorMonitor.isFrontCameraActive = intrinsics.isFrontFacing
             val updatedCal = _uiState.value.calibration.copy(
@@ -236,6 +241,14 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
                 boundPreviewViewRef = null
             }
         }
+    }
+
+    fun setCameraLinearZoom(linear: Float) {
+        cameraController.setLinearZoom(linear)
+    }
+
+    fun pinchCameraZoom(scaleFactor: Float) {
+        cameraController.pinchBy(scaleFactor)
     }
 
     fun toggleCameraFacing() {

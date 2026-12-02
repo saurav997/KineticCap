@@ -4,9 +4,14 @@ import android.content.Context
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
 import android.os.SystemClock
+import android.os.Looper
 import android.util.Range
 import android.util.Size
 import androidx.annotation.OptIn
+import androidx.camera.core.Camera
+import androidx.camera.core.CameraInfo
+import androidx.camera.core.ZoomState
+import androidx.lifecycle.Observer
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
@@ -201,10 +206,22 @@ object ViewportCoordinateMapper {
 class CameraPoseController(
     private val context: Context,
     private val onIntrinsicsAvailable: (CameraHardwareIntrinsics) -> Unit,
+    private val onZoomChanged: (CameraZoom) -> Unit,
     private val onFrameAvailable: (rgba: IntArray, uprightWidth: Int, uprightHeight: Int, timestampMs: Long, isMirrored: Boolean) -> Unit
 ) {
     private var cameraProvider: ProcessCameraProvider? = null
+    private var boundCamera: Camera? = null
     private var analysisExecutor: ExecutorService? = null
+    private val zoomObserver = Observer<ZoomState> { state ->
+        onZoomChanged(
+            CameraZoom(
+                ratio = state.zoomRatio,
+                minRatio = state.minZoomRatio,
+                maxRatio = state.maxZoomRatio,
+                linear = state.linearZoom
+            )
+        )
+    }
 
     private var reusableRowBytes = ByteArray(640 * 480 * 4)
     private var reusableRgba = IntArray(640 * 480)
@@ -231,11 +248,7 @@ class CameraPoseController(
                 cameraProvider = provider
                 provider.unbindAll()
 
-                val desiredSelector = if (frontCamera) {
-                    CameraSelector.DEFAULT_FRONT_CAMERA
-                } else {
-                    CameraSelector.DEFAULT_BACK_CAMERA
-                }
+                val desiredSelector = widestFacingSelector(frontCamera)
                 val activeSelector = when {
                     provider.hasCamera(desiredSelector) -> desiredSelector
                     provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) -> CameraSelector.DEFAULT_BACK_CAMERA
@@ -326,8 +339,59 @@ class CameraPoseController(
                         isFrontFacing = isFrontSensor
                     )
                 )
+                attachWidestZoom(camera)
             }
         }, ContextCompat.getMainExecutor(context))
+    }
+
+    /**
+     * Opens the shortest-focal camera of the requested facing, then drives zoom to
+     * [ZoomState.minZoomRatio]. That pair is the widest field of view the phone can show.
+     */
+    private fun widestFacingSelector(frontCamera: Boolean): CameraSelector {
+        val facing = if (frontCamera) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
+        return CameraSelector.Builder()
+            .requireLensFacing(facing)
+            .addCameraFilter { infos ->
+                if (infos.size <= 1) {
+                    infos
+                } else {
+                    listOf(infos.minBy { shortestFocalMm(it) })
+                }
+            }
+            .build()
+    }
+
+    private fun shortestFocalMm(info: CameraInfo): Float {
+        val focals = runCatching {
+            Camera2CameraInfo.from(info)
+                .getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+        }.getOrNull()
+        return focals?.minOrNull() ?: Float.MAX_VALUE
+    }
+
+    private fun attachWidestZoom(camera: Camera) {
+        boundCamera?.cameraInfo?.zoomState?.removeObserver(zoomObserver)
+        boundCamera = camera
+        camera.cameraInfo.zoomState.observeForever(zoomObserver)
+        camera.cameraControl.setLinearZoom(0f)
+    }
+
+    fun setLinearZoom(linear: Float) {
+        val clamped = linear.coerceIn(0f, 1f)
+        boundCamera?.cameraControl?.setLinearZoom(clamped)
+    }
+
+    fun pinchBy(scaleFactor: Float) {
+        val camera = boundCamera ?: return
+        val state = camera.cameraInfo.zoomState.value ?: return
+        val next = CameraZoomMath.pinch(
+            currentRatio = state.zoomRatio,
+            scaleFactor = scaleFactor,
+            minRatio = state.minZoomRatio,
+            maxRatio = state.maxZoomRatio
+        )
+        camera.cameraControl.setZoomRatio(next)
     }
 
     private fun processRgbaImageProxy(image: ImageProxy, isFront: Boolean) {
@@ -376,6 +440,16 @@ class CameraPoseController(
     }
 
     fun stop() {
+        val cam = boundCamera
+        boundCamera = null
+        val detach = Runnable {
+            cam?.cameraInfo?.zoomState?.removeObserver(zoomObserver)
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            detach.run()
+        } else {
+            ContextCompat.getMainExecutor(context).execute(detach)
+        }
         runCatching { cameraProvider?.unbindAll() }
         analysisExecutor?.shutdownNow()
         analysisExecutor = null
