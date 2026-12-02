@@ -5,6 +5,7 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
 import android.os.SystemClock
 import android.os.Looper
+import android.util.Log
 import android.util.Range
 import android.util.Size
 import androidx.annotation.OptIn
@@ -29,6 +30,7 @@ import androidx.lifecycle.LifecycleOwner
 import com.kineticcap.mocap.domain.model.CaptureQuality
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -225,6 +227,7 @@ class CameraPoseController(
 
     private var reusableRowBytes = ByteArray(640 * 480 * 4)
     private var reusableRgba = IntArray(640 * 480)
+    private val bindGeneration = AtomicLong(0L)
     @Volatile
     private var isFrontSensor: Boolean = false
 
@@ -236,92 +239,145 @@ class CameraPoseController(
         frontCamera: Boolean
     ) {
         stop()
-        val executor = Executors.newSingleThreadExecutor { runnable ->
-            Thread(runnable, "KineticCap-CameraXInfer").apply { priority = Thread.NORM_PRIORITY + 1 }
-        }
-        analysisExecutor = executor
+        val token = bindGeneration.incrementAndGet()
 
         val providerFuture = ProcessCameraProvider.getInstance(context)
         providerFuture.addListener({
-            runCatching {
-                val provider = providerFuture.get()
-                cameraProvider = provider
-                provider.unbindAll()
+            if (bindGeneration.get() != token) {
+                return@addListener
+            }
 
-                val desiredSelector = widestFacingSelector(frontCamera)
-                val activeSelector = when {
-                    provider.hasCamera(desiredSelector) -> desiredSelector
-                    provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) -> CameraSelector.DEFAULT_BACK_CAMERA
-                    provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) -> CameraSelector.DEFAULT_FRONT_CAMERA
-                    else -> return@runCatching
-                }
+            val provider = runCatching { providerFuture.get() }.getOrElse { err ->
+                Log.e(TAG, "Failed to obtain ProcessCameraProvider", err)
+                return@addListener
+            }
+            cameraProvider = provider
+            runCatching { provider.unbindAll() }
 
-                val aspectStrategy = if (quality == CaptureQuality.FAST_480P) {
-                    AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
-                } else {
-                    AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
-                }
+            val primaryDefault = if (frontCamera) {
+                CameraSelector.DEFAULT_FRONT_CAMERA
+            } else {
+                CameraSelector.DEFAULT_BACK_CAMERA
+            }
+            val secondaryDefault = if (frontCamera) {
+                CameraSelector.DEFAULT_BACK_CAMERA
+            } else {
+                CameraSelector.DEFAULT_FRONT_CAMERA
+            }
 
-                val previewResSelector = ResolutionSelector.Builder()
-                    .setAspectRatioStrategy(aspectStrategy)
-                    .setResolutionStrategy(
-                        ResolutionStrategy(
-                            Size(quality.width, quality.height),
-                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
-                        )
+            val candidateSelectors = listOf(
+                "widest" to widestFacingSelector(frontCamera),
+                "primaryDefault" to primaryDefault,
+                "secondaryDefault" to secondaryDefault
+            ).filter { (_, sel) ->
+                runCatching { provider.hasCamera(sel) }.getOrDefault(false)
+            }
+
+            if (candidateSelectors.isEmpty()) {
+                Log.e(TAG, "No usable cameras reported by ProcessCameraProvider (requested front=$frontCamera)")
+                return@addListener
+            }
+
+            val executor = Executors.newSingleThreadExecutor { runnable ->
+                Thread(runnable, "KineticCap-CameraXInfer").apply { priority = Thread.NORM_PRIORITY + 1 }
+            }
+            analysisExecutor = executor
+
+            val aspectStrategy = if (quality == CaptureQuality.FAST_480P) {
+                AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
+            } else {
+                AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
+            }
+
+            val previewResSelector = ResolutionSelector.Builder()
+                .setAspectRatioStrategy(aspectStrategy)
+                .setResolutionStrategy(
+                    ResolutionStrategy(
+                        Size(quality.width, quality.height),
+                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
                     )
-                    .build()
-
-                val analysisTargetW = minOf(quality.width, 640)
-                val analysisTargetH = if (quality == CaptureQuality.FAST_480P) 480 else 360
-                val analysisResSelector = ResolutionSelector.Builder()
-                    .setAspectRatioStrategy(aspectStrategy)
-                    .setResolutionStrategy(
-                        ResolutionStrategy(
-                            Size(analysisTargetW, analysisTargetH),
-                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
-                        )
-                    )
-                    .build()
-
-                val targetFps = quality.targetFps
-                val previewBuilder = Preview.Builder()
-                    .setResolutionSelector(previewResSelector)
-                Camera2Interop.Extender(previewBuilder)
-                    .setCaptureRequestOption(
-                        CaptureRequest.CONTROL_AF_MODE,
-                        CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
-                    )
-                    .setCaptureRequestOption(
-                        CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
-                        Range(targetFps, targetFps)
-                    )
-                val preview = previewBuilder.build().also {
-                    it.surfaceProvider = previewView.surfaceProvider
-                }
-
-                val analysisBuilder = ImageAnalysis.Builder()
-                    .setResolutionSelector(analysisResSelector)
-                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
-                    .setOutputImageRotationEnabled(true)
-                val imageAnalysis = analysisBuilder.build()
-
-                imageAnalysis.setAnalyzer(executor) { imageProxy ->
-                    try {
-                        processRgbaImageProxy(imageProxy, isFrontSensor)
-                    } finally {
-                        imageProxy.close()
-                    }
-                }
-
-                val camera = provider.bindToLifecycle(
-                    lifecycleOwner,
-                    activeSelector,
-                    preview,
-                    imageAnalysis
                 )
+                .build()
 
+            val analysisTargetW = minOf(quality.width, 640)
+            val analysisTargetH = if (quality == CaptureQuality.FAST_480P) 480 else 360
+            val analysisResSelector = ResolutionSelector.Builder()
+                .setAspectRatioStrategy(aspectStrategy)
+                .setResolutionStrategy(
+                    ResolutionStrategy(
+                        Size(analysisTargetW, analysisTargetH),
+                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
+                    )
+                )
+                .build()
+
+            var bound: Camera? = null
+            var boundLabel = ""
+
+            for ((selectorLabel, selector) in candidateSelectors) {
+                if (bound != null) break
+                val matchedInfo = runCatching {
+                    selector.filter(provider.availableCameraInfos).firstOrNull()
+                }.getOrNull()
+
+                // Tier 1: tuned resolution + hardware-validated AF/FPS interop
+                bound = runCatching {
+                    provider.unbindAll()
+                    val previewBuilder = Preview.Builder()
+                        .setResolutionSelector(previewResSelector)
+                    applyValidatedCamera2Options(previewBuilder, matchedInfo, quality.targetFps)
+                    val preview = previewBuilder.build().also {
+                        it.surfaceProvider = previewView.surfaceProvider
+                    }
+                    val imageAnalysis = ImageAnalysis.Builder()
+                        .setResolutionSelector(analysisResSelector)
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+                        .setOutputImageRotationEnabled(true)
+                        .build()
+                        .also { attachAnalyzer(it, executor) }
+
+                    provider.bindToLifecycle(lifecycleOwner, selector, preview, imageAnalysis)
+                }.onSuccess {
+                    boundLabel = "$selectorLabel/tier1"
+                }.onFailure { err ->
+                    Log.w(TAG, "Camera bind failed on $selectorLabel/tier1 (front=$frontCamera): ${err.message}", err)
+                }.getOrNull()
+
+                if (bound != null) break
+
+                // Tier 2: default CameraX resolution selectors (guaranteed LIMITED surface compatibility)
+                bound = runCatching {
+                    provider.unbindAll()
+                    val preview = Preview.Builder().build().also {
+                        it.surfaceProvider = previewView.surfaceProvider
+                    }
+                    val imageAnalysis = ImageAnalysis.Builder()
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+                        .setOutputImageRotationEnabled(true)
+                        .build()
+                        .also { attachAnalyzer(it, executor) }
+
+                    provider.bindToLifecycle(lifecycleOwner, selector, preview, imageAnalysis)
+                }.onSuccess {
+                    boundLabel = "$selectorLabel/tier2"
+                }.onFailure { err ->
+                    Log.w(TAG, "Camera bind failed on $selectorLabel/tier2 (front=$frontCamera): ${err.message}", err)
+                }.getOrNull()
+            }
+
+            val camera = bound
+            if (camera == null) {
+                Log.e(TAG, "All camera bind tiers failed (requested front=$frontCamera)")
+                executor.shutdownNow()
+                if (analysisExecutor === executor) {
+                    analysisExecutor = null
+                }
+                return@addListener
+            }
+
+            runCatching {
                 val c2Info = Camera2CameraInfo.from(camera.cameraInfo)
                 val focalMm = c2Info.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
                     ?.firstOrNull() ?: 4.25f
@@ -329,6 +385,11 @@ class CameraPoseController(
                 val sensorRot = c2Info.getCameraCharacteristic(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
                 val facing = c2Info.getCameraCharacteristic(CameraCharacteristics.LENS_FACING)
                 isFrontSensor = facing == CameraCharacteristics.LENS_FACING_FRONT
+
+                Log.i(
+                    TAG,
+                    "Bound camera id=${c2Info.cameraId} ($boundLabel) facing=$facing isFront=$isFrontSensor focal=${focalMm}mm"
+                )
 
                 onIntrinsicsAvailable(
                     CameraHardwareIntrinsics(
@@ -339,9 +400,56 @@ class CameraPoseController(
                         isFrontFacing = isFrontSensor
                     )
                 )
-                attachWidestZoom(camera)
+            }.onFailure { err ->
+                Log.w(TAG, "Could not read Camera2 intrinsics; using fallback defaults", err)
+                isFrontSensor = frontCamera
             }
+
+            attachWidestZoom(camera)
         }, ContextCompat.getMainExecutor(context))
+    }
+
+    private fun attachAnalyzer(imageAnalysis: ImageAnalysis, executor: ExecutorService) {
+        imageAnalysis.setAnalyzer(executor) { imageProxy ->
+            try {
+                processRgbaImageProxy(imageProxy, isFrontSensor)
+            } finally {
+                imageProxy.close()
+            }
+        }
+    }
+
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun applyValidatedCamera2Options(
+        previewBuilder: Preview.Builder,
+        cameraInfo: CameraInfo?,
+        targetFps: Int
+    ) {
+        if (cameraInfo == null) return
+        runCatching {
+            val c2 = Camera2CameraInfo.from(cameraInfo)
+            val afModes = c2.getCameraCharacteristic(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
+            val aeRanges = c2.getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+            val extender = Camera2Interop.Extender(previewBuilder)
+
+            if (afModes != null && afModes.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)) {
+                extender.setCaptureRequestOption(
+                    CaptureRequest.CONTROL_AF_MODE,
+                    CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+                )
+            }
+
+            val bestRange = aeRanges
+                ?.filter { it.upper == targetFps }
+                ?.maxByOrNull { it.lower }
+                ?: aeRanges?.filter { it.upper >= targetFps }?.minByOrNull { it.upper }
+            if (bestRange != null) {
+                extender.setCaptureRequestOption(
+                    CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
+                    bestRange
+                )
+            }
+        }
     }
 
     /**
@@ -441,6 +549,7 @@ class CameraPoseController(
     }
 
     fun stop() {
+        bindGeneration.incrementAndGet()
         val cam = boundCamera
         boundCamera = null
         val detach = Runnable {
@@ -454,5 +563,9 @@ class CameraPoseController(
         runCatching { cameraProvider?.unbindAll() }
         analysisExecutor?.shutdownNow()
         analysisExecutor = null
+    }
+
+    companion object {
+        private const val TAG = "CameraPoseController"
     }
 }

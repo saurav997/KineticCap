@@ -309,6 +309,23 @@
 
 **Next:** Build phase A from `doc/triangulation_spec.md` before any QR screen.
 
+## 2026-12-02 10:56 — Rear-camera binding fix on SM_X406B and Android 16 16 KB ELF alignment
+
+**Agent:** Orchestrator
+**Type:** fix
+**Summary:** Fixed rear-camera CameraX binding failure and duplicate `PreviewView` teardown race on Samsung Galaxy Tab S10 Lite (`SM_X406B`), and resolved Android 16's 16 KB page-size ELF compatibility warning across JNI dependencies.
+
+**Details:**
+- Diagnosed on connected `SM_X406B` (Android 16): `widestFacingSelector(frontCamera = false)` failed on Samsung's dual rear HAL layout (`0` and `56`), while `CameraPoseController.start()` had a silent `runCatching`, unvalidated `CONTROL_AF_MODE_CONTINUOUS_VIDEO`/`[30, 30]` AE range interop, and a duplicate `PreviewView` teardown race between `CaptureStudioScreen` (`key(...)`) and `MocapViewModel.updateSettings`.
+- Hardened `CameraPoseController.kt` with `AtomicLong` generation tokens, structured `Log` diagnostics, hardware-validated `CONTROL_AF_AVAILABLE_MODES` and `CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES` selection, `FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER`, and multi-tier selector fallback (`widest` -> `DEFAULT_BACK_CAMERA`/`DEFAULT_FRONT_CAMERA` -> default resolution selectors).
+- Stabilized `PreviewView` lifecycle in `CaptureStudioScreen.kt` + `MocapViewModel.kt` and added a clear `"Reference Twin active (camera paused) · Use live camera"` viewport banner when `BIOMECH_SIMULATOR` is selected.
+- Upgraded `androidx.camera` to `1.5.3` and `com.google.mediapipe:tasks-vision` to `0.10.35` with `packaging.jniLibs.useLegacyPackaging = false` in `app/build.gradle.kts`, eliminating Android 16's 16 KB ELF compatibility popup on clean launches.
+- Verified live on `SM_X406B`: clean `pm clear` launch shows zero OS compatibility popups, and both rear (`id=0`, `2.91 mm`) and front (`id=1`, `2.12 mm`) cameras stream and switch cleanly.
+- Files touched: `app/build.gradle.kts`, `app/src/main/java/com/kineticcap/mocap/camera/CameraPoseController.kt`, `app/src/main/java/com/kineticcap/mocap/ui/screens/CaptureStudioScreen.kt`, `app/src/main/java/com/kineticcap/mocap/ui/MocapViewModel.kt`, `README.md`, `.wayfinder/log.md`.
+
+**Next:** Provision `app/google-services.json` per `doc/FIREBASE_SETUP.md` for live cloud account testing and run two-phone hardware trials on Wi-Fi.
+
+
 
 
 

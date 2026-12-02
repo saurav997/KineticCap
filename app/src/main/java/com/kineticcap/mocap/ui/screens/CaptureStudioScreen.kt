@@ -52,8 +52,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -427,19 +427,25 @@ private fun ViewportPanel(
             .background(if (useCameraFeed) KineticPalette.ObsidianSlate else c.viewportWell)
     ) {
         if (useCameraFeed) {
-            key(uiState.settings.useFrontCamera, uiState.settings.captureQuality, uiState.twoPhone.locksBackWidestZoom) {
-                val previewView = rememberMocapPreview(context, onPinchZoom)
-                DisposableEffect(lifecycleOwner, previewView) {
-                    onBindPreviewView(lifecycleOwner, previewView)
-                    onDispose { onStopCamera(previewView) }
-                }
-                AndroidView(
-                    factory = { previewView },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clipToBounds()
-                )
+            val previewView = rememberMocapPreview(context, onPinchZoom)
+            LaunchedEffect(
+                lifecycleOwner,
+                previewView,
+                uiState.settings.useFrontCamera,
+                uiState.settings.captureQuality,
+                uiState.twoPhone.locksBackWidestZoom
+            ) {
+                onBindPreviewView(lifecycleOwner, previewView)
             }
+            DisposableEffect(previewView) {
+                onDispose { onStopCamera(previewView) }
+            }
+            AndroidView(
+                factory = { previewView },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clipToBounds()
+            )
         }
 
         PoseGoniometerCanvas(
@@ -553,6 +559,32 @@ private fun ViewportPanel(
                         colors = ButtonDefaults.buttonColors(containerColor = c.sagittalTeal)
                     ) {
                         Text("Enable camera", color = c.onAccent)
+                    }
+                }
+            } else if (uiState.settings.modelChoice == PoseModelChoice.BIOMECH_SIMULATOR) {
+                Row(
+                    modifier = Modifier
+                        .background(c.surfacePanel.copy(alpha = 0.94f), RoundedCornerShape(10.dp))
+                        .border(1.dp, c.hairline, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Reference Twin active (camera paused)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.inkSecondary
+                    )
+                    OutlinedButton(
+                        onClick = { onSelectModelChoice(PoseModelChoice.MEDIAPIPE_LITE) },
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "Use live camera",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = c.sagittalTeal
+                        )
                     }
                 }
             }

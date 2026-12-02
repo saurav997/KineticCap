@@ -770,21 +770,8 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(syncStatusLabel = syncLbl) }
         }
 
-        if (cameraConfigChanged) {
-            if (newSettings.modelChoice == PoseModelChoice.BIOMECH_SIMULATOR) {
-                cameraController.stop()
-            } else {
-                val owner = boundLifecycleRef?.get()
-                val pv = boundPreviewViewRef?.get()
-                if (owner != null && pv != null && _uiState.value.cameraPermissionGranted) {
-                    cameraController.start(
-                        lifecycleOwner = owner,
-                        previewView = pv,
-                        quality = newSettings.captureQuality,
-                        frontCamera = effectiveFront
-                    )
-                }
-            }
+        if (cameraConfigChanged && newSettings.modelChoice == PoseModelChoice.BIOMECH_SIMULATOR) {
+            cameraController.stop()
         }
     }
 

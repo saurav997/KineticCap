@@ -64,6 +64,9 @@ android {
     }
 
     packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
@@ -71,7 +74,7 @@ android {
 }
 
 dependencies {
-    val cameraxVersion = "1.4.1"
+    val cameraxVersion = "1.5.3"
 
     implementation(platform("androidx.compose:compose-bom:2026.09.00"))
     implementation("androidx.compose.ui:ui")
@@ -113,8 +116,8 @@ dependencies {
     implementation("com.google.firebase:firebase-firestore")
     implementation("com.google.firebase:firebase-storage")
 
-    // On-device MediaPipe Pose Landmarker (33 metric 3D world + normalized landmarks, GPU/CPU delegate)
-    implementation("com.google.mediapipe:tasks-vision:0.10.21")
+    // On-device MediaPipe Pose Landmarker (33 metric 3D world + normalized landmarks, GPU/CPU delegate, 16 KB ELF aligned)
+    implementation("com.google.mediapipe:tasks-vision:0.10.35")
 
     // On-device ONNX Runtime 1.32 pose & marker-enhancer runtime (RTMPose / ViTPose + NNAPI / XNNPACK)
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
