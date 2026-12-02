@@ -119,6 +119,9 @@ dependencies {
     // On-device ONNX Runtime 1.32 pose & marker-enhancer runtime (RTMPose / ViTPose + NNAPI / XNNPACK)
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
 
+    // On-device QR pairing generation & decoding (no network dependency)
+    implementation("com.google.zxing:core:3.5.3")
+
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 

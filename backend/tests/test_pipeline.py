@@ -70,7 +70,33 @@ class TestOpenCapBackendPipeline(unittest.TestCase):
         ref = np.exp(-((t - 1.4) ** 2) / 0.08) + 0.5 * np.sin(2.0 * math.pi * 0.7 * t)
         true_lag = 7
         target = np.concatenate([np.zeros(true_lag) + ref[0], ref[:-true_lag]])
-        self.assertEqual(synchronize_streams(ref.tolist(), target.tolist(), max_lag_frames=25), true_lag)
+        self.assertAlmostEqual(
+            synchronize_streams(ref.tolist(), target.tolist(), max_lag_frames=25),
+            float(true_lag),
+            delta=0.5,
+        )
+
+        # Spec §9 Test 9: Planted fractional sub-frame lag of 7.4 frames recovered within 0.5 frame,
+        # and two unrelated signals score < 0.4 -> rejected (NaN).
+        fps = 30.0
+        idx = np.arange(150, dtype=np.float64)
+        planted_subframe_lag = 7.4
+
+        def squat_curve(k_arr: np.ndarray) -> np.ndarray:
+            ts = k_arr / fps
+            pulse = 95.0 * np.exp(-((ts - 1.1) ** 2) / 0.045)
+            wave = 60.0 * np.sin(2.0 * math.pi * 0.55 * np.maximum(ts - 1.6, 0.0))
+            return 320.0 - pulse + wave
+
+        sub_ref = squat_curve(idx)
+        sub_tgt = squat_curve(idx - planted_subframe_lag)
+        est_sub = synchronize_streams(sub_ref.tolist(), sub_tgt.tolist(), max_lag_frames=60, sample_rate_hz=fps)
+        self.assertLessEqual(abs(est_sub - planted_subframe_lag), 0.5)
+
+        unrel_a = 200.0 + 40.0 * np.sin(idx * 0.13)
+        unrel_b = 200.0 + 40.0 * np.cos(idx * 0.47 + ((idx * 37) % 29) / 29.0 * 2.1)
+        rejected = synchronize_streams(unrel_a.tolist(), unrel_b.tolist(), max_lag_frames=40, sample_rate_hz=fps)
+        self.assertTrue(math.isnan(rejected))
 
         # Unequal stream lengths: target started 55 frames earlier and ran 30 frames longer (185 vs 100 frames)
         short_ref = ref[:100]
@@ -80,9 +106,10 @@ class TestOpenCapBackendPipeline(unittest.TestCase):
             short_ref,
             np.full(30, short_ref[-1]),
         ])
-        self.assertEqual(
+        self.assertAlmostEqual(
             synchronize_streams(short_ref.tolist(), long_target.tolist(), max_lag_frames=80),
-            large_lag,
+            float(large_lag),
+            delta=0.5,
         )
 
     def test_butterworth_filtfilt_and_monocular_trc_plus_mot_processor(self):

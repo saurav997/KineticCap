@@ -179,6 +179,19 @@ data class SessionSummaryMetrics(
 )
 
 @Serializable
+enum class Reconstruction {
+    Monocular,
+    TwoPhoneDlt
+}
+
+@Serializable
+enum class ThemePreference(val displayName: String) {
+    DARK("Night studio"),
+    LIGHT("Daylight lab"),
+    SYSTEM("Match device")
+}
+
+@Serializable
 data class CaptureSession(
     val id: String,
     val title: String,
@@ -193,7 +206,9 @@ data class CaptureSession(
     val frames: List<PoseFrame> = emptyList(),
     val frameWidth: Int = 480,
     val frameHeight: Int = 640,
-    val videoFilePath: String? = null
+    val videoFilePath: String? = null,
+    val reconstruction: Reconstruction = Reconstruction.Monocular,
+    val trialId: String? = null
 )
 
 @Serializable
@@ -265,7 +280,9 @@ data class PipelineSettings(
     val useFrontCamera: Boolean = false,
     val showGoniometerArcs: Boolean = true,
     val show43DenseMarkers: Boolean = false,
-    val backendServerUrl: String = "http://127.0.0.1:8000"
+    val backendServerUrl: String = "http://127.0.0.1:8000",
+    val themePreference: ThemePreference = ThemePreference.DARK,
+    val tutorialModeEnabled: Boolean = false
 )
 
 data class PerformanceTelemetry(

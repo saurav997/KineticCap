@@ -3,6 +3,7 @@ package com.kineticcap.mocap.biomechanics
 import com.kineticcap.mocap.domain.model.BodyLandmarkIndex
 import com.kineticcap.mocap.domain.model.CalibrationProfile
 import com.kineticcap.mocap.domain.model.LandmarkPoint
+import com.kineticcap.mocap.domain.model.Reconstruction
 import com.kineticcap.mocap.domain.model.Vec3
 import kotlin.math.atan2
 import kotlin.math.sqrt
@@ -96,9 +97,12 @@ object GravityAligner {
     fun toOpenSimWorldLandmarks(
         rawLandmarks: List<LandmarkPoint>,
         calibration: CalibrationProfile,
-        inputIsMediaPipeConvention: Boolean = true
+        inputIsMediaPipeConvention: Boolean = true,
+        reconstruction: Reconstruction = Reconstruction.Monocular
     ): List<LandmarkPoint> {
         if (rawLandmarks.size < 33) return rawLandmarks
+        // TwoPhoneDlt landmarks are already triangulated and scaled in metric OpenSim space; do not re-scale.
+        if (reconstruction == Reconstruction.TwoPhoneDlt) return rawLandmarks
 
         // Step 1: Convert raw convention to initial Y-up camera frame (+X anterior, +Y up, +Z subject-right)
         val camUpLandmarks = rawLandmarks.map { lm ->

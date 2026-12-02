@@ -120,30 +120,43 @@ def triangulate_point_dlt(
     return xyz, mean_conf
 
 
-def synchronize_streams(
+def synchronize_streams_with_score(
     vertical_series_ref: Sequence[float],
     vertical_series_target: Sequence[float],
     max_lag_frames: int = 90,
-) -> int:
+    sample_rate_hz: float = 30.0,
+    cutoff_hz: float = 6.0,
+) -> Tuple[float, float]:
     """
-    Estimates integer frame offset `lag` (positive means `target` lags behind `ref` by `lag` frames)
-    by cross-correlating vertical keypoint velocities across the full overlap of unequal-length streams,
-    following `opencap-core/utilsSync.py`.
+    Estimates sub-frame offset `lag` (positive means `target` sample index occurs `lag` frames later than `ref`)
+    and winning correlation score by 6-Hz Butterworth smoothing, first-differencing, Z-scoring, integer lag search
+    on >= 4 overlapping samples, and 3-point parabolic vertex refinement.
     """
     ref = np.asarray(vertical_series_ref, dtype=np.float64)
     tgt = np.asarray(vertical_series_target, dtype=np.float64)
     if ref.size < 6 or tgt.size < 6:
-        return 0
+        return 0.0, 1.0
 
-    v_ref = np.diff(ref)
-    v_tgt = np.diff(tgt)
-    v_ref = (v_ref - np.mean(v_ref)) / (np.std(v_ref) + 1e-8)
-    v_tgt = (v_tgt - np.mean(v_tgt)) / (np.std(v_tgt) + 1e-8)
+    ref_lp = butterworth_filtfilt(ref, sample_rate_hz=sample_rate_hz, cutoff_hz=cutoff_hz)
+    tgt_lp = butterworth_filtfilt(tgt, sample_rate_hz=sample_rate_hz, cutoff_hz=cutoff_hz)
 
-    best_lag = 0
-    best_corr = -1e9
+    v_ref = np.diff(ref_lp)
+    v_tgt = np.diff(tgt_lp)
+    std_ref = float(np.std(v_ref))
+    std_tgt = float(np.std(v_tgt))
+    if std_ref < 1e-7 or std_tgt < 1e-7:
+        return 0.0, 0.0
+    v_ref = (v_ref - np.mean(v_ref)) / (std_ref + 1e-8)
+    v_tgt = (v_tgt - np.mean(v_tgt)) / (std_tgt + 1e-8)
+
     max_pos_lag = min(max_lag_frames, v_tgt.size - 4)
     max_neg_lag = min(max_lag_frames, v_ref.size - 4)
+    if -max_neg_lag > max_pos_lag:
+        return 0.0, 0.0
+
+    scores: Dict[int, float] = {}
+    best_lag = 0
+    best_corr = -1e9
 
     for lag in range(-max_neg_lag, max_pos_lag + 1):
         if lag >= 0:
@@ -160,11 +173,45 @@ def synchronize_streams(
             a = v_ref[k : k + overlap]
             b = v_tgt[:overlap]
         corr = float(np.dot(a, b) / overlap)
+        scores[lag] = corr
         if corr > best_corr:
             best_corr = corr
             best_lag = lag
 
-    return best_lag
+    refined_lag = float(best_lag)
+    if (best_lag - 1) in scores and (best_lag + 1) in scores:
+        s_m1 = scores[best_lag - 1]
+        s_0 = scores[best_lag]
+        s_p1 = scores[best_lag + 1]
+        denom = s_m1 - 2.0 * s_0 + s_p1
+        if denom < -1e-9:
+            delta = 0.5 * (s_m1 - s_p1) / denom
+            if -1.0 <= delta <= 1.0:
+                refined_lag = float(best_lag) + delta
+
+    return refined_lag, float(best_corr)
+
+
+def synchronize_streams(
+    vertical_series_ref: Sequence[float],
+    vertical_series_target: Sequence[float],
+    max_lag_frames: int = 90,
+    sample_rate_hz: float = 30.0,
+    min_score: float = 0.4,
+) -> float:
+    """
+    Returns sub-frame float lag between `ref` and `target` per `doc/triangulation_spec.md` §6.2.
+    Returns `float('nan')` when the winning correlation score falls below `min_score` (0.4).
+    """
+    lag, score = synchronize_streams_with_score(
+        vertical_series_ref=vertical_series_ref,
+        vertical_series_target=vertical_series_target,
+        max_lag_frames=max_lag_frames,
+        sample_rate_hz=sample_rate_hz,
+    )
+    if score < min_score:
+        return float("nan")
+    return lag
 
 
 def butterworth_filtfilt(
