@@ -39,6 +39,7 @@ python -m unittest discover -s backend/tests -v
 - `app/src/main/java/com/kineticcap/mocap/export/` — `.trc`, `.mot`, `.bvh`, `.csv`, and `.json` exporters
 - `backend/` — optional local Python processing server & test oracle
 - `doc/` — living engineering specifications (`Android_OpenCap_Spec.md`, `triangulation_spec.md`, `FIREBASE_SETUP.md`, validation & research reports)
+- `docs/spec.md` — stateless multi-agent specification for 3D armature export (`.glb`, `.bvh`, `.rig.json`) & Blender 5.2+ add-on integration
 - `.cursor/skills/wayfinder/SKILL.md` & `.agent/skills/wayfinder/SKILL.md` — local change logger synchronized with this README
 
 ## Key Features
@@ -110,3 +111,4 @@ These are not finished and are not shipped:
 - 2026-12-02 04:40 — Finalized QR trial ID and on-device 4×4 SVD DLT triangulation contract in `doc/triangulation_spec.md` and consolidated engineering markdown into `doc/`.
 - 2026-12-02 05:05 — Implemented on-device two-phone QR + DNS-SD DLT 3D triangulation (`2840590`), wired immediate Room-to-Firebase outbox draining (`0f262b8`), and revamped the entire UI (`304e887`, `10d470a`) with Daylight lab (bright) and Night studio (dark) themes plus interactive OpenCap tutorial overlays replacing the static Guide tab.
 - 2026-12-02 10:56 — Fixed rear-camera CameraX binding and `PreviewView` rebind races on Samsung `SM_X406B` (`bff5fb6`), added a one-tap `"Use live camera"` viewport banner when Reference Twin is active, and enabled 16 KB uncompressed JNI packaging (`CameraX 1.5.3`, `MediaPipe 0.10.35`) to eliminate Android 16's 16 KB ELF compatibility dialog.
+- 2026-12-02 12:14 — Authored `docs/spec.md` defining the stateless multi-agent architecture, zero-allocation binary glTF 2.0 (`.glb`) + 3D `SO(3)` `.bvh` + `.rig.json` armature exporters, and Blender 5.2.2 LTS Slotted-Action retargeting & auto-weighting add-on (`blender/kineticcap_mocap/`).

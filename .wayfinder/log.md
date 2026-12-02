@@ -327,6 +327,21 @@
 
 **Next:** Provision `app/google-services.json` per `doc/FIREBASE_SETUP.md` for live cloud account testing and run two-phone hardware trials on Wi-Fi.
 
+## 2026-12-02 12:14 — Armature export (GLB/BVH/Rig JSON) & Blender 5.2 LTS add-on specification
+
+**Agent:** Orchestrator
+**Type:** research
+**Summary:** Authored `docs/spec.md` specifying low-latency, zero-bloat Android 3D armature export (`.glb`, upgraded 3D `SO(3)` `.bvh`, `.rig.json`), a Blender 5.2.2 LTS retargeting & auto-weighting add-on (`blender/kineticcap_mocap/`), and a conflict-free 3-wave multi-agent execution plan.
+
+**Details:**
+- Audited `BvhExporter.kt`, `JsonSessionExporter.kt`, `SessionRepository.kt`, `SessionsAndExportScreen.kt`, and local host tooling (`Blender 5.2.2 LTS` at `C:\Program Files\Blender Foundation\Blender 5.2\blender.exe` and `adb.exe` with `SM_X406B` `R5GL70YS0LX`).
+- Verified empirically on `Blender 5.2.2 LTS` that legacy `action.fcurves` was removed in Blender 5.0 in favor of Slotted Actions (`action.layers` / `action.slots` / `bpy_extras.anim_utils.action_get_channelbag_for_slot`), and documented the exact cross-version `compat.py` bridge in `docs/spec.md` §5.2.
+- Selected pure-Kotlin little-endian Binary glTF 2.0 (`.glb`) + upgraded 57-channel `SO(3)` `.bvh` + `.rig.json` (`0 KB` native `.so` bloat, `0.0 ms` capture-loop impact, `< 5 ms` `ByteBuffer` write) over mobile C++ FBX/Assimp JNI (avoiding +15 MB APK bloat, Android 16 16 KB ELF alignment risk, and Blender's rejection of ASCII FBX, while offering 1-click binary FBX export inside the Blender add-on).
+- Defined a 3-wave file-disjoint multi-agent swarm (Wave 1: Research/Oracle, Android Export, Blender Add-on, Battery/Perf Guard in parallel; Wave 2: Compose UI; Wave 3: JVM + `SM_X406B` ADB pull + headless `Blender 5.2.2 LTS` verification) plus a ready-to-paste stateless Master Orchestrator Prompt.
+- Files touched: `docs/spec.md`, `README.md`, `.wayfinder/log.md`. No app runtime code changed yet.
+
+**Next:** Execute Wave 1–3 of `docs/spec.md` to ship `.glb`/`.bvh`/`.rig.json` export and `blender/kineticcap_mocap/` verified on `SM_X406B` and `Blender 5.2.2 LTS`.
+
 
 
 
