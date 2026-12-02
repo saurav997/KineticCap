@@ -17,13 +17,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.key
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,6 +39,7 @@ import com.kineticcap.mocap.ui.MocapUiState
 import com.kineticcap.mocap.ui.components.PoseGoniometerCanvas
 import com.kineticcap.mocap.ui.components.rememberMocapPreview
 import com.kineticcap.mocap.ui.theme.KineticPalette
+import com.kineticcap.mocap.ui.theme.KineticTheme
 import com.kineticcap.mocap.ui.theme.TabularTelemetryStyle
 import java.util.Locale
 import kotlin.math.abs
@@ -52,8 +53,10 @@ fun CalibrationScreen(
     onUpdateAnthropometrics: (heightCm: Float, massKg: Float) -> Unit,
     onRunNeutralCalibration: () -> Unit,
     onPinchZoom: (Float) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenTutorial: () -> Unit = {}
 ) {
+    val c = KineticTheme.colors
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val cal = uiState.calibration
@@ -64,45 +67,59 @@ fun CalibrationScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(KineticPalette.ObsidianSlate)
+            .background(c.canvasBg)
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text(
-            text = "Set up",
-            style = MaterialTheme.typography.headlineSmall,
-            color = KineticPalette.CalibrationChalk
-        )
-        Text(
-            text = "Height, a level phone, then one still stance. That is the whole setup.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = KineticPalette.MutedSteel
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Set up",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = c.inkPrimary
+                )
+                Text(
+                    text = "Height, a steady tripod, then one motionless neutral stance.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = c.inkSecondary
+                )
+            }
+            OutlinedButton(
+                onClick = onOpenTutorial,
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Text("Setup tour", color = c.sagittalTeal)
+            }
+        }
 
         // Step 1: Subject Anthropometrics
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(KineticPalette.GoniometerPanel, RoundedCornerShape(10.dp))
-                .border(1.dp, KineticPalette.PanelHairline, RoundedCornerShape(10.dp))
+                .background(c.surfacePanel, RoundedCornerShape(12.dp))
+                .border(1.dp, c.hairline, RoundedCornerShape(12.dp))
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
                 text = "1. Subject anthropometrics",
                 style = MaterialTheme.typography.titleMedium,
-                color = KineticPalette.CalibrationChalk
+                color = c.inkPrimary
             )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("Standing height", style = MaterialTheme.typography.bodyMedium, color = KineticPalette.MutedSteel)
+                Text("Standing height", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
                 Text(
                     text = String.format(Locale.US, "%.0f cm (%.2f m)", cal.subjectHeightCm, cal.subjectHeightM),
-                    style = TabularTelemetryStyle.copy(fontSize = 14.sp, color = KineticPalette.SagittalTeal)
+                    style = TabularTelemetryStyle.copy(fontSize = 14.sp, color = c.sagittalTeal)
                 )
             }
             Slider(
@@ -110,8 +127,9 @@ fun CalibrationScreen(
                 onValueChange = { onUpdateAnthropometrics(it, cal.subjectMassKg) },
                 valueRange = 120f..215f,
                 colors = SliderDefaults.colors(
-                    thumbColor = KineticPalette.SagittalTeal,
-                    activeTrackColor = KineticPalette.SagittalTeal
+                    thumbColor = c.sagittalTeal,
+                    activeTrackColor = c.sagittalTeal,
+                    inactiveTrackColor = c.elevatedSurface
                 )
             )
 
@@ -119,10 +137,10 @@ fun CalibrationScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("Body mass (used for joint breadth scaling)", style = MaterialTheme.typography.bodyMedium, color = KineticPalette.MutedSteel)
+                Text("Body mass (joint breadth scaling)", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
                 Text(
                     text = String.format(Locale.US, "%.0f kg", cal.subjectMassKg),
-                    style = TabularTelemetryStyle.copy(fontSize = 14.sp, color = KineticPalette.ContralateralAmber)
+                    style = TabularTelemetryStyle.copy(fontSize = 14.sp, color = c.contralateralAmber)
                 )
             }
             Slider(
@@ -130,8 +148,9 @@ fun CalibrationScreen(
                 onValueChange = { onUpdateAnthropometrics(cal.subjectHeightCm, it) },
                 valueRange = 35f..150f,
                 colors = SliderDefaults.colors(
-                    thumbColor = KineticPalette.ContralateralAmber,
-                    activeTrackColor = KineticPalette.ContralateralAmber
+                    thumbColor = c.contralateralAmber,
+                    activeTrackColor = c.contralateralAmber,
+                    inactiveTrackColor = c.elevatedSurface
                 )
             )
         }
@@ -140,27 +159,27 @@ fun CalibrationScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(KineticPalette.GoniometerPanel, RoundedCornerShape(10.dp))
-                .border(1.dp, KineticPalette.PanelHairline, RoundedCornerShape(10.dp))
+                .background(c.surfacePanel, RoundedCornerShape(12.dp))
+                .border(1.dp, c.hairline, RoundedCornerShape(12.dp))
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "2. Camera intrinsics and gravity alignment",
+                text = "2. Lens intrinsics and tripod stability",
                 style = MaterialTheme.typography.titleMedium,
-                color = KineticPalette.CalibrationChalk
+                color = c.inkPrimary
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = String.format(Locale.US, "Lens focal length: %.2f mm", cal.focalLengthMm),
-                    style = TabularTelemetryStyle.copy(fontSize = 13.sp, color = KineticPalette.MutedSteel)
+                    text = String.format(Locale.US, "Focal length: %.2f mm", cal.focalLengthMm),
+                    style = TabularTelemetryStyle.copy(fontSize = 13.sp, color = c.inkSecondary)
                 )
                 Text(
                     text = String.format(Locale.US, "Sensor: %.1f × %.1f mm", cal.sensorWidthMm, cal.sensorHeightMm),
-                    style = TabularTelemetryStyle.copy(fontSize = 13.sp, color = KineticPalette.MutedSteel)
+                    style = TabularTelemetryStyle.copy(fontSize = 13.sp, color = c.inkSecondary)
                 )
             }
             Row(
@@ -175,47 +194,47 @@ fun CalibrationScreen(
                         cal.cameraPitchDeg,
                         cal.cameraRollDeg
                     ),
-                    style = TabularTelemetryStyle.copy(fontSize = 14.sp)
+                    style = TabularTelemetryStyle.copy(fontSize = 14.sp, color = c.inkPrimary)
                 )
                 Text(
-                    text = if (isPhoneLevel) "Gravity aligned" else "Tilt compensated via IMU",
+                    text = if (isPhoneLevel) "Gravity aligned (<5° guard ready)" else "Tilt compensated via IMU",
                     style = MaterialTheme.typography.labelMedium,
-                    color = if (isPhoneLevel) KineticPalette.TrackingLocked else KineticPalette.CautionGold
+                    color = if (isPhoneLevel) c.trackingLocked else c.cautionGold
                 )
             }
         }
 
-        // Step 3: Neutral Standing Pose Capture (with live camera feed when granted!)
+        // Step 3: Neutral Standing Pose Capture
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(KineticPalette.GoniometerPanel, RoundedCornerShape(10.dp))
-                .border(1.dp, KineticPalette.PanelHairline, RoundedCornerShape(10.dp))
+                .background(c.surfacePanel, RoundedCornerShape(12.dp))
+                .border(1.dp, c.hairline, RoundedCornerShape(12.dp))
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "3. Standing neutral pose capture",
+                text = "3. Motionless neutral pose capture",
                 style = MaterialTheme.typography.titleMedium,
-                color = KineticPalette.CalibrationChalk
+                color = c.inkPrimary
             )
             Text(
-                text = "Place the phone 2.5 to 3.5 meters away at waist height so head and feet remain inside the frame. Stand upright in a relaxed T-pose for 3 seconds.",
+                text = "Place the phone 2.5 to 3.5 m away at waist height so head and feet stay inside the frame. Hold a relaxed standing T-pose for 3 seconds.",
                 style = MaterialTheme.typography.bodySmall,
-                color = KineticPalette.MutedSteel
+                color = c.inkSecondary
             )
 
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(228.dp)
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .clipToBounds()
-                    .background(KineticPalette.ObsidianSlate)
-                    .border(1.dp, KineticPalette.PanelHairline, RoundedCornerShape(8.dp))
+                    .background(if (useCameraFeed) KineticPalette.ObsidianSlate else c.viewportWell)
+                    .border(1.dp, c.hairline, RoundedCornerShape(10.dp))
             ) {
                 if (useCameraFeed) {
-                    key(uiState.settings.useFrontCamera, uiState.settings.captureQuality) {
+                    key(uiState.settings.useFrontCamera, uiState.settings.captureQuality, uiState.twoPhone.locksBackWidestZoom) {
                         val previewView = rememberMocapPreview(context, onPinchZoom)
                         DisposableEffect(lifecycleOwner, previewView) {
                             onBindPreviewView(lifecycleOwner, previewView)
@@ -242,12 +261,12 @@ fun CalibrationScreen(
                 if (!uiState.cameraPermissionGranted && uiState.settings.modelChoice != PoseModelChoice.BIOMECH_SIMULATOR) {
                     Button(
                         onClick = onRequestCameraPermission,
-                        colors = ButtonDefaults.buttonColors(containerColor = KineticPalette.SagittalTeal),
+                        colors = ButtonDefaults.buttonColors(containerColor = c.sagittalTeal),
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(8.dp)
                     ) {
-                        Text("Enable camera for live calibration", color = KineticPalette.ObsidianSlate)
+                        Text("Enable camera for live calibration", color = c.onAccent)
                     }
                 }
 
@@ -255,13 +274,13 @@ fun CalibrationScreen(
                     Box(
                         modifier = Modifier
                             .align(Alignment.Center)
-                            .background(KineticPalette.GoniometerPanel.copy(alpha = 0.92f), RoundedCornerShape(12.dp))
-                            .border(1.dp, KineticPalette.SagittalTeal, RoundedCornerShape(12.dp))
+                            .background(c.surfacePanel.copy(alpha = 0.94f), RoundedCornerShape(12.dp))
+                            .border(1.dp, c.sagittalTeal, RoundedCornerShape(12.dp))
                             .padding(horizontal = 24.dp, vertical = 14.dp)
                     ) {
                         Text(
                             text = "Hold neutral pose: ${uiState.calibrationCountdownSec}s",
-                            style = TabularTelemetryStyle.copy(fontSize = 18.sp, color = KineticPalette.SagittalTeal)
+                            style = TabularTelemetryStyle.copy(fontSize = 18.sp, color = c.sagittalTeal)
                         )
                     }
                 }
@@ -281,24 +300,25 @@ fun CalibrationScreen(
                         },
                         style = TabularTelemetryStyle.copy(
                             fontSize = 13.sp,
-                            color = if (cal.isCalibrated) KineticPalette.TrackingLocked else KineticPalette.MutedSteel
+                            color = if (cal.isCalibrated) c.trackingLocked else c.inkSecondary
                         )
                     )
                     Text(
                         text = "43 OpenCap markers active",
                         style = MaterialTheme.typography.bodySmall,
-                        color = KineticPalette.MutedSteel
+                        color = c.inkSecondary
                     )
                 }
 
                 Button(
                     onClick = onRunNeutralCalibration,
                     enabled = !uiState.isCalibratingCountdown,
-                    colors = ButtonDefaults.buttonColors(containerColor = KineticPalette.SagittalTeal)
+                    colors = ButtonDefaults.buttonColors(containerColor = c.sagittalTeal),
+                    shape = RoundedCornerShape(10.dp)
                 ) {
                     Text(
                         text = if (uiState.isCalibratingCountdown) "Calibrating..." else "Capture neutral pose",
-                        color = KineticPalette.ObsidianSlate
+                        color = c.onAccent
                     )
                 }
             }

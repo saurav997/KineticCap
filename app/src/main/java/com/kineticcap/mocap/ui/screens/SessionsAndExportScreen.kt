@@ -45,11 +45,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kineticcap.mocap.data.ExportFormat
 import com.kineticcap.mocap.domain.model.CaptureSession
+import com.kineticcap.mocap.domain.model.Reconstruction
 import com.kineticcap.mocap.ui.MocapUiState
 import com.kineticcap.mocap.ui.components.KinematicsWaveformChart
 import com.kineticcap.mocap.ui.components.PoseGoniometerCanvas
 import com.kineticcap.mocap.ui.components.WaveformJointChannel
-import com.kineticcap.mocap.ui.theme.KineticPalette
+import com.kineticcap.mocap.ui.theme.KineticTheme
 import com.kineticcap.mocap.ui.theme.TabularTelemetryStyle
 import java.util.Locale
 
@@ -64,13 +65,14 @@ fun SessionsAndExportScreen(
     onProcessViaBackend: (CaptureSession) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val c = KineticTheme.colors
     var selectedChannel by remember { mutableStateOf(WaveformJointChannel.KNEE_FLEXION) }
     val activeSession = uiState.selectedSession
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(KineticPalette.ObsidianSlate)
+            .background(c.canvasBg)
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -78,22 +80,21 @@ fun SessionsAndExportScreen(
         Text(
             text = "Sessions",
             style = MaterialTheme.typography.headlineSmall,
-            color = KineticPalette.CalibrationChalk
+            color = c.inkPrimary
         )
 
-        // Session Library Strip
         if (uiState.sessions.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(KineticPalette.GoniometerPanel, RoundedCornerShape(10.dp))
-                    .border(1.dp, KineticPalette.PanelHairline, RoundedCornerShape(10.dp))
+                    .background(c.surfacePanel, RoundedCornerShape(12.dp))
+                    .border(1.dp, c.hairline, RoundedCornerShape(12.dp))
                     .padding(20.dp)
             ) {
                 Text(
                     text = "Nothing saved yet. Record a movement and it will show up here.",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = KineticPalette.MutedSteel
+                    color = c.inkSecondary
                 )
             }
         } else {
@@ -115,17 +116,45 @@ fun SessionsAndExportScreen(
             }
         }
 
+        if (activeSession != null && activeSession.frames.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(c.surfacePanel, RoundedCornerShape(12.dp))
+                    .border(1.dp, c.hairline, RoundedCornerShape(12.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = activeSession.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = c.inkPrimary
+                )
+                Text(
+                    text = String.format(
+                        Locale.US,
+                        "Synced metadata from another device (%d frames at %.1f fps, peak knee R %.0f° / L %.0f°). Full pose frames stay on the device that recorded them.",
+                        activeSession.frameCount,
+                        activeSession.fps,
+                        activeSession.summaryMetrics.peakKneeFlexionRight,
+                        activeSession.summaryMetrics.peakKneeFlexionLeft
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.inkSecondary
+                )
+            }
+        }
+
         if (activeSession != null && activeSession.frames.isNotEmpty()) {
             val safeIdx = uiState.playbackFrameIndex.coerceIn(0, activeSession.frames.size - 1)
             val currentFrame = activeSession.frames[safeIdx]
             val summary = activeSession.summaryMetrics
 
-            // Skeleton Replay Viewport + Scrubber
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(KineticPalette.GoniometerPanel, RoundedCornerShape(10.dp))
-                    .border(1.dp, KineticPalette.PanelHairline, RoundedCornerShape(10.dp))
+                    .background(c.surfacePanel, RoundedCornerShape(12.dp))
+                    .border(1.dp, c.hairline, RoundedCornerShape(12.dp))
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -134,38 +163,44 @@ fun SessionsAndExportScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = activeSession.title,
                             style = MaterialTheme.typography.titleMedium,
-                            color = KineticPalette.CalibrationChalk
+                            color = c.inkPrimary
                         )
+                        val modeLabel = if (activeSession.reconstruction == Reconstruction.TwoPhoneDlt) {
+                            "Two-phone DLT 3D"
+                        } else {
+                            activeSession.modelName
+                        }
                         Text(
                             text = String.format(
                                 Locale.US,
-                                "%d frames at %.1f fps   Symmetry %.0f%%   Reps %d",
+                                "%s   %d frames at %.1f fps   Symmetry %.0f%%",
+                                modeLabel,
                                 activeSession.frameCount,
                                 activeSession.fps,
-                                summary.kneeRomSymmetryPct,
-                                summary.detectedReps
+                                summary.kneeRomSymmetryPct
                             ),
-                            style = TabularTelemetryStyle.copy(fontSize = 12.sp, color = KineticPalette.MutedSteel)
+                            style = TabularTelemetryStyle.copy(fontSize = 12.sp, color = c.inkSecondary)
                         )
                     }
 
                     Button(
                         onClick = onTogglePlayback,
-                        colors = ButtonDefaults.buttonColors(containerColor = KineticPalette.SagittalTeal)
+                        colors = ButtonDefaults.buttonColors(containerColor = c.sagittalTeal),
+                        shape = RoundedCornerShape(10.dp)
                     ) {
                         Icon(
                             imageVector = if (uiState.isPlayingBack) Icons.Default.Pause else Icons.Default.PlayArrow,
                             contentDescription = null,
-                            tint = KineticPalette.ObsidianSlate
+                            tint = c.onAccent
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
                             text = if (uiState.isPlayingBack) "Pause" else "Replay",
-                            color = KineticPalette.ObsidianSlate
+                            color = c.onAccent
                         )
                     }
                 }
@@ -174,17 +209,18 @@ fun SessionsAndExportScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(320.dp)
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .clipToBounds()
-                        .background(KineticPalette.ObsidianSlate, RoundedCornerShape(16.dp))
+                        .background(c.viewportWell, RoundedCornerShape(14.dp))
+                        .border(1.dp, c.hairline, RoundedCornerShape(14.dp))
                 ) {
                     PoseGoniometerCanvas(
                         poseFrame = currentFrame,
                         sourceWidth = activeSession.frameWidth.coerceAtLeast(1),
                         sourceHeight = activeSession.frameHeight.coerceAtLeast(1),
-                        showGoniometerArcs = false,
+                        showGoniometerArcs = true,
                         show43Markers = false,
-                        showBackdropGrid = false,
+                        showBackdropGrid = true,
                         modifier = Modifier.fillMaxSize()
                     )
 
@@ -195,7 +231,7 @@ fun SessionsAndExportScreen(
                             safeIdx + 1,
                             activeSession.frames.size
                         ),
-                        style = TabularTelemetryStyle.copy(fontSize = 12.sp, color = KineticPalette.MutedSteel),
+                        style = TabularTelemetryStyle.copy(fontSize = 12.sp, color = c.inkSecondary),
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(8.dp)
@@ -208,13 +244,13 @@ fun SessionsAndExportScreen(
                         onValueChange = { onScrubFrame(it.toInt()) },
                         valueRange = 0f..(activeSession.frames.size - 1).toFloat(),
                         colors = SliderDefaults.colors(
-                            thumbColor = KineticPalette.SagittalTeal,
-                            activeTrackColor = KineticPalette.SagittalTeal
+                            thumbColor = c.sagittalTeal,
+                            activeTrackColor = c.sagittalTeal,
+                            inactiveTrackColor = c.elevatedSurface
                         )
                     )
                 }
 
-                // Peak ROM & Symmetry clinical summary row
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -226,7 +262,7 @@ fun SessionsAndExportScreen(
                             summary.peakKneeFlexionRight,
                             summary.peakKneeFlexionLeft
                         ),
-                        style = TabularTelemetryStyle.copy(fontSize = 12.sp, color = KineticPalette.SagittalTeal)
+                        style = TabularTelemetryStyle.copy(fontSize = 12.sp, color = c.sagittalTeal)
                     )
                     Text(
                         text = String.format(
@@ -235,12 +271,11 @@ fun SessionsAndExportScreen(
                             summary.peakHipFlexionRight,
                             summary.peakHipFlexionLeft
                         ),
-                        style = TabularTelemetryStyle.copy(fontSize = 12.sp, color = KineticPalette.ContralateralAmber)
+                        style = TabularTelemetryStyle.copy(fontSize = 12.sp, color = c.contralateralAmber)
                     )
                 }
             }
 
-            // Channel Selector + Waveform Plot
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -251,15 +286,15 @@ fun SessionsAndExportScreen(
                     val chosen = ch == selectedChannel
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(RoundedCornerShape(8.dp))
                             .background(
-                                if (chosen) KineticPalette.SagittalTeal.copy(alpha = 0.22f)
-                                else KineticPalette.GoniometerPanel
+                                if (chosen) c.sagittalTeal.copy(alpha = 0.16f)
+                                else c.surfacePanel
                             )
                             .border(
                                 1.dp,
-                                if (chosen) KineticPalette.SagittalTeal else KineticPalette.PanelHairline,
-                                RoundedCornerShape(6.dp)
+                                if (chosen) c.sagittalTeal else c.hairline,
+                                RoundedCornerShape(8.dp)
                             )
                             .clickable { selectedChannel = ch }
                             .padding(horizontal = 10.dp, vertical = 6.dp)
@@ -267,7 +302,7 @@ fun SessionsAndExportScreen(
                         Text(
                             text = ch.label,
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (chosen) KineticPalette.CalibrationChalk else KineticPalette.MutedSteel
+                            color = if (chosen) c.inkPrimary else c.inkSecondary
                         )
                     }
                 }
@@ -280,19 +315,18 @@ fun SessionsAndExportScreen(
                 onScrubFrame = onScrubFrame
             )
 
-            // Export Studio (TRC, MOT, BVH, CSV, JSON + Optional Offline FastAPI Server)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(KineticPalette.GoniometerPanel, RoundedCornerShape(10.dp))
-                    .border(1.dp, KineticPalette.PanelHairline, RoundedCornerShape(10.dp))
+                    .background(c.surfacePanel, RoundedCornerShape(12.dp))
+                    .border(1.dp, c.hairline, RoundedCornerShape(12.dp))
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
                     text = "Export biomechanics files",
                     style = MaterialTheme.typography.titleMedium,
-                    color = KineticPalette.CalibrationChalk
+                    color = c.inkPrimary
                 )
                 Text(
                     text = String.format(
@@ -301,15 +335,15 @@ fun SessionsAndExportScreen(
                         uiState.settings.butterworthExportCutoffHz
                     ),
                     style = MaterialTheme.typography.bodySmall,
-                    color = KineticPalette.MutedSteel
+                    color = c.inkSecondary
                 )
 
                 ExportFormat.entries.forEach { format ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(KineticPalette.ElevatedInstrument, RoundedCornerShape(8.dp))
-                            .border(1.dp, KineticPalette.PanelHairline, RoundedCornerShape(8.dp))
+                            .background(c.elevatedSurface, RoundedCornerShape(10.dp))
+                            .border(1.dp, c.hairline, RoundedCornerShape(10.dp))
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
@@ -318,39 +352,39 @@ fun SessionsAndExportScreen(
                             Text(
                                 text = format.label,
                                 style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
-                                color = KineticPalette.CalibrationChalk
+                                color = c.inkPrimary
                             )
                             Text(
                                 text = format.description,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = KineticPalette.MutedSteel
+                                color = c.inkSecondary
                             )
                         }
                         Spacer(Modifier.width(10.dp))
                         Button(
                             onClick = { onExportSession(activeSession, format) },
-                            colors = ButtonDefaults.buttonColors(containerColor = KineticPalette.SagittalTeal)
+                            colors = ButtonDefaults.buttonColors(containerColor = c.sagittalTeal),
+                            shape = RoundedCornerShape(10.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Share,
                                 contentDescription = null,
-                                tint = KineticPalette.ObsidianSlate
+                                tint = c.onAccent
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = "Export .${format.extension}",
-                                color = KineticPalette.ObsidianSlate
+                                color = c.onAccent
                             )
                         }
                     }
                 }
 
-                // Self-hosted FastAPI / Pose2Sim Server Refinement Action
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(KineticPalette.ElevatedInstrument, RoundedCornerShape(8.dp))
-                        .border(1.dp, KineticPalette.ContralateralAmber.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                        .background(c.elevatedSurface, RoundedCornerShape(10.dp))
+                        .border(1.dp, c.contralateralAmber.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -359,54 +393,54 @@ fun SessionsAndExportScreen(
                         Text(
                             text = "Offline FastAPI / OpenSim server",
                             style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
-                            color = KineticPalette.CalibrationChalk
+                            color = c.inkPrimary
                         )
                         Text(
                             text = "Send trial to ${uiState.settings.backendServerUrl} for desktop Butterworth & IK refinement",
                             style = MaterialTheme.typography.bodySmall,
-                            color = KineticPalette.MutedSteel
+                            color = c.inkSecondary
                         )
                     }
                     Spacer(Modifier.width(10.dp))
                     Button(
                         onClick = { onProcessViaBackend(activeSession) },
                         enabled = !uiState.isProcessingBackend,
-                        colors = ButtonDefaults.buttonColors(containerColor = KineticPalette.ContralateralAmber)
+                        colors = ButtonDefaults.buttonColors(containerColor = c.contralateralAmber),
+                        shape = RoundedCornerShape(10.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.CloudSync,
                             contentDescription = null,
-                            tint = KineticPalette.ObsidianSlate
+                            tint = c.onAccent
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
                             text = if (uiState.isProcessingBackend) "Sending..." else "Process on server",
-                            color = KineticPalette.ObsidianSlate
+                            color = c.onAccent
                         )
                     }
                 }
 
-                // Inline File Integrity Preview
                 if (uiState.lastExportPreviewSnippet != null) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(KineticPalette.ObsidianSlate, RoundedCornerShape(8.dp))
-                            .border(1.dp, KineticPalette.PanelHairline, RoundedCornerShape(8.dp))
+                            .background(c.viewportWell, RoundedCornerShape(8.dp))
+                            .border(1.dp, c.hairline, RoundedCornerShape(8.dp))
                             .padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
                             text = "Generated file preview: ${uiState.lastExportPreviewTitle.orEmpty()}",
                             style = MaterialTheme.typography.labelMedium,
-                            color = KineticPalette.TrackingLocked
+                            color = c.trackingLocked
                         )
                         Text(
                             text = uiState.lastExportPreviewSnippet,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.sp,
                             lineHeight = 15.sp,
-                            color = KineticPalette.MutedSteel,
+                            color = c.inkSecondary,
                             modifier = Modifier.horizontalScroll(rememberScrollState())
                         )
                     }
@@ -423,14 +457,16 @@ private fun SessionCardChip(
     onClick: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val c = KineticTheme.colors
+    val is3d = session.reconstruction == Reconstruction.TwoPhoneDlt
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) KineticPalette.ElevatedInstrument else KineticPalette.GoniometerPanel)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) c.elevatedSurface else c.surfacePanel)
             .border(
                 width = 1.dp,
-                color = if (selected) KineticPalette.SagittalTeal else KineticPalette.PanelHairline,
-                shape = RoundedCornerShape(8.dp)
+                color = if (selected) c.sagittalTeal else c.hairline,
+                shape = RoundedCornerShape(10.dp)
             )
             .clickable(onClick = onClick)
             .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
@@ -440,18 +476,22 @@ private fun SessionCardChip(
             Text(
                 text = session.title,
                 style = MaterialTheme.typography.labelMedium,
-                color = KineticPalette.CalibrationChalk
+                color = c.inkPrimary
             )
+            val suffix = if (is3d) "  3D DLT" else ""
             Text(
-                text = String.format(Locale.US, "%.1fs   %d frames", session.durationMs / 1000f, session.frameCount),
-                style = TabularTelemetryStyle.copy(fontSize = 11.sp, color = KineticPalette.MutedSteel)
+                text = String.format(Locale.US, "%.1fs   %d frames%s", session.durationMs / 1000f, session.frameCount, suffix),
+                style = TabularTelemetryStyle.copy(
+                    fontSize = 11.sp,
+                    color = if (is3d) c.sagittalTeal else c.inkSecondary
+                )
             )
         }
         IconButton(onClick = onDelete) {
             Icon(
                 imageVector = Icons.Default.DeleteOutline,
                 contentDescription = "Delete session ${session.title}",
-                tint = KineticPalette.MutedSteel
+                tint = c.inkSecondary
             )
         }
     }

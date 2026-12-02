@@ -11,13 +11,13 @@ import androidx.lifecycle.viewModelScope
 import com.kineticcap.mocap.biomechanics.GravityAligner
 import com.kineticcap.mocap.biomechanics.JointAngleCalculator
 import com.kineticcap.mocap.camera.CameraPoseController
-import com.kineticcap.mocap.data.sync.AccountSyncWorker
-import com.kineticcap.mocap.data.sync.CloudListenHandle
-import com.kineticcap.mocap.data.sync.FirebaseSyncGateway
 import com.kineticcap.mocap.camera.CameraZoom
 import com.kineticcap.mocap.camera.DeviceSensorAndThermalMonitor
 import com.kineticcap.mocap.data.ExportFormat
 import com.kineticcap.mocap.data.SessionRepository
+import com.kineticcap.mocap.data.sync.AccountSyncWorker
+import com.kineticcap.mocap.data.sync.CloudListenHandle
+import com.kineticcap.mocap.data.sync.FirebaseSyncGateway
 import com.kineticcap.mocap.domain.model.CalibrationProfile
 import com.kineticcap.mocap.domain.model.CaptureSession
 import com.kineticcap.mocap.domain.model.LandmarkPoint
@@ -25,8 +25,21 @@ import com.kineticcap.mocap.domain.model.PerformanceTelemetry
 import com.kineticcap.mocap.domain.model.PipelineSettings
 import com.kineticcap.mocap.domain.model.PoseFrame
 import com.kineticcap.mocap.domain.model.PoseModelChoice
+import com.kineticcap.mocap.domain.model.Reconstruction
 import com.kineticcap.mocap.domain.model.SimulatedMovementPreset
+import com.kineticcap.mocap.domain.model.ThemePreference
+import com.kineticcap.mocap.domain.model.Vec3
 import com.kineticcap.mocap.ml.PosePipelineCoordinator
+import com.kineticcap.mocap.multiview.CaptureRigMode
+import com.kineticcap.mocap.multiview.MultiviewSolveOutcome
+import com.kineticcap.mocap.multiview.MultiviewTriangulator
+import com.kineticcap.mocap.multiview.PoseStreamSoA
+import com.kineticcap.mocap.multiview.PreRollLandmarkRing
+import com.kineticcap.mocap.multiview.QrPairingHelper
+import com.kineticcap.mocap.multiview.TwoPhoneCoordinator
+import com.kineticcap.mocap.multiview.TwoPhoneRole
+import com.kineticcap.mocap.multiview.TwoPhoneStage
+import com.kineticcap.mocap.multiview.TwoPhoneUiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -36,10 +49,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.lang.ref.WeakReference
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 data class MocapUiState(
     val settings: PipelineSettings = PipelineSettings(),
@@ -66,7 +81,9 @@ data class MocapUiState(
     val lastExportPreviewTitle: String? = null,
     val lastExportPreviewSnippet: String? = null,
     val statusBannerMessage: String? = null,
-    val syncStatusLabel: String = "Sync is not set up. Recording stays on this phone."
+    val syncStatusLabel: String = "Sync is not set up. Recording stays on this phone.",
+    val twoPhone: TwoPhoneUiState = TwoPhoneUiState(),
+    val navigateToDestinationSignal: UiDestination? = null
 )
 
 class MocapViewModel(application: Application) : AndroidViewModel(application) {
@@ -79,8 +96,21 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<MocapUiState> = _uiState.asStateFlow()
 
     private val recordedBuffer = ArrayList<PoseFrame>(1800)
+    private val preRollRing = PreRollLandmarkRing(windowMs = 3_000L, maxFrames = 120)
     private var recordingStartElapsedMs = 0L
+    private var recordingStartGravity: Vec3 = Vec3(0f, -9.81f, 0f)
+    private var activeTwoPhoneTrialId: String? = null
+    private var activeTwoPhoneRole: TwoPhoneRole = TwoPhoneRole.NONE
+
+    @Volatile
+    private var pendingHubStream: PoseStreamSoA? = null
+    @Volatile
+    private var pendingHubStopGravity: Vec3 = Vec3(0f, -9.81f, 0f)
+    @Volatile
+    private var pendingGuestStream: PoseStreamSoA? = null
+
     private var lastCameraFrameElapsedMs = 0L
+    private val lastQrScanMs = AtomicLong(0L)
     private var boundPreviewViewRef: WeakReference<PreviewView>? = null
     private var boundLifecycleRef: WeakReference<LifecycleOwner>? = null
 
@@ -88,6 +118,29 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
     private var playbackJob: Job? = null
     private var calibrationJob: Job? = null
     private var cloudListen: CloudListenHandle? = null
+
+    private val twoPhoneCoordinator = TwoPhoneCoordinator(
+        context = appContext,
+        scope = viewModelScope,
+        onSyncedRecordingStart = { trialId, role ->
+            beginTwoPhoneSyncedRecording(trialId, role)
+        },
+        onRemoteStopRequested = {
+            if (_uiState.value.isRecording) {
+                finishAndSaveRecording(triggeredRemotely = true)
+            }
+        },
+        onGuestKc2vReceivedOnHub = { trialId, guestStream ->
+            pendingGuestStream = guestStream
+            tryRunHubTriangulation(trialId)
+        },
+        onPeerDisconnectedDuringTrial = { errMsg ->
+            if (_uiState.value.isRecording) {
+                finishAndSaveRecording(triggeredRemotely = true)
+            }
+            _uiState.update { it.copy(statusBannerMessage = errMsg) }
+        }
+    )
 
     private val sensorMonitor = DeviceSensorAndThermalMonitor(
         context = appContext,
@@ -123,9 +176,20 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
         },
         onFrameAvailable = { rgba, w, h, tsMs, isMirrored ->
             lastCameraFrameElapsedMs = SystemClock.elapsedRealtime()
+
+            // ZXing runs strictly while the Guest QR scan screen is open (`doc/triangulation_spec.md` §8)
+            if (_uiState.value.twoPhone.isScanningQr && (tsMs - lastQrScanMs.get()) >= 110L) {
+                lastQrScanMs.set(tsMs)
+                val scannedTrialId = QrPairingHelper.decodeJoinTrialIdFromRgba(rgba, w, h)
+                if (scannedTrialId != null) {
+                    viewModelScope.launch {
+                        twoPhoneCoordinator.submitGuestJoinInput(scannedTrialId)
+                    }
+                }
+            }
+
             val neuralActive = coordinator.isNeuralEngineReady
             val output = coordinator.processFrame(rgba, w, h, tsMs) ?: return@CameraPoseController
-            // Only mirror 2D overlay when landmarks actually came from the un-mirrored front camera frame
             val effectiveW = if (neuralActive) w else 480
             val effectiveH = if (neuralActive) h else 640
             val effectiveMirrored = neuralActive && isMirrored
@@ -135,6 +199,11 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         sensorMonitor.start()
+        viewModelScope.launch {
+            twoPhoneCoordinator.state.collect { tp ->
+                _uiState.update { it.copy(twoPhone = tp) }
+            }
+        }
         viewModelScope.launch {
             val loadedSettings = repository.loadSettings()
             val loadedCal = repository.loadCalibration()
@@ -151,17 +220,13 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
             }
             AccountSyncWorker.ensure(appContext)
             watchCloud()
-            kotlinx.coroutines.withContext(Dispatchers.Default) {
+            withContext(Dispatchers.Default) {
                 coordinator.configure(loadedSettings, loadedCal)
             }
             startFallbackOrTwinTicker()
         }
     }
 
-    /**
-     * Drives a steady 30 FPS kinematic loop whenever the Kinematic Reference Twin is selected
-     * OR when running on an emulator/device without active camera frames.
-     */
     private fun startFallbackOrTwinTicker() {
         simTickerJob?.cancel()
         simTickerJob = viewModelScope.launch(Dispatchers.Default) {
@@ -201,6 +266,8 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
         } else if (recording) {
             synchronized(recordedBuffer) { recCount = recordedBuffer.size }
             recElapsed = (SystemClock.elapsedRealtime() - recordingStartElapsedMs).coerceAtLeast(0L)
+        } else if (frame.landmarks.size >= 33) {
+            preRollRing.push(frame)
         }
 
         _uiState.update {
@@ -214,6 +281,10 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
                 recordedFrameCount = if (recording) recCount else 0
             )
         }
+    }
+
+    fun consumeNavigationSignal() {
+        _uiState.update { it.copy(navigateToDestinationSignal = null) }
     }
 
     fun onCameraPermissionResult(granted: Boolean) {
@@ -232,13 +303,18 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
         boundPreviewViewRef = WeakReference(previewView)
         val state = _uiState.value
         if (!state.cameraPermissionGranted || state.settings.modelChoice == PoseModelChoice.BIOMECH_SIMULATOR) return
-        sensorMonitor.isFrontCameraActive = state.settings.useFrontCamera
+        val forceRear = state.twoPhone.locksBackWidestZoom
+        val useFront = if (forceRear) false else state.settings.useFrontCamera
+        sensorMonitor.isFrontCameraActive = useFront
         cameraController.start(
             lifecycleOwner = lifecycleOwner,
             previewView = previewView,
             quality = state.settings.captureQuality,
-            frontCamera = state.settings.useFrontCamera
+            frontCamera = useFront
         )
+        if (forceRear) {
+            cameraController.setLinearZoom(0f)
+        }
     }
 
     fun stopCameraPreview(releasingView: PreviewView? = null) {
@@ -251,17 +327,84 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setRigMode(mode: CaptureRigMode) {
+        if (_uiState.value.isRecording) return
+        twoPhoneCoordinator.setRigMode(mode)
+        if (mode == CaptureRigMode.TWO_PHONES) {
+            // Spec §2.1: Two-phone capture always uses rear camera locked at widest zoom
+            if (_uiState.value.settings.useFrontCamera) {
+                updateSettings(_uiState.value.settings.copy(useFrontCamera = false))
+            } else {
+                cameraController.setLinearZoom(0f)
+            }
+        }
+    }
+
+    fun startTwoPhoneHub() {
+        setRigMode(CaptureRigMode.TWO_PHONES)
+        pendingHubStream = null
+        pendingGuestStream = null
+        twoPhoneCoordinator.startAsHub()
+    }
+
+    fun startTwoPhoneGuestScan() {
+        setRigMode(CaptureRigMode.TWO_PHONES)
+        pendingHubStream = null
+        pendingGuestStream = null
+        twoPhoneCoordinator.beginGuestQrScan()
+    }
+
+    fun submitGuestPasteUuid(raw: String) {
+        val accepted = twoPhoneCoordinator.submitGuestJoinInput(raw)
+        if (!accepted) {
+            _uiState.update {
+                it.copy(statusBannerMessage = "Enter a valid hub QR link or trial UUID.")
+            }
+        }
+    }
+
+    fun disconnectTwoPhoneRig() {
+        twoPhoneCoordinator.setRigMode(CaptureRigMode.SINGLE_PHONE)
+    }
+
     fun setCameraLinearZoom(linear: Float) {
+        if (_uiState.value.twoPhone.locksBackWidestZoom) return
         cameraController.setLinearZoom(linear)
     }
 
     fun pinchCameraZoom(scaleFactor: Float) {
+        if (_uiState.value.twoPhone.locksBackWidestZoom) return
         cameraController.pinchBy(scaleFactor)
     }
 
     fun toggleCameraFacing() {
+        if (_uiState.value.twoPhone.locksBackWidestZoom) {
+            _uiState.update {
+                it.copy(statusBannerMessage = "Two-phone 3D mode locks the rear camera at widest zoom.")
+            }
+            return
+        }
         val updated = _uiState.value.settings.copy(useFrontCamera = !_uiState.value.settings.useFrontCamera)
         updateSettings(updated)
+    }
+
+    fun cycleThemePreference() {
+        val next = when (_uiState.value.settings.themePreference) {
+            ThemePreference.DARK -> ThemePreference.LIGHT
+            ThemePreference.LIGHT -> ThemePreference.SYSTEM
+            ThemePreference.SYSTEM -> ThemePreference.DARK
+        }
+        updateSettings(_uiState.value.settings.copy(themePreference = next))
+    }
+
+    fun setThemePreference(pref: ThemePreference) {
+        if (_uiState.value.settings.themePreference == pref) return
+        updateSettings(_uiState.value.settings.copy(themePreference = pref))
+    }
+
+    fun setTutorialModeEnabled(enabled: Boolean) {
+        if (_uiState.value.settings.tutorialModeEnabled == enabled) return
+        updateSettings(_uiState.value.settings.copy(tutorialModeEnabled = enabled))
     }
 
     fun selectModelChoice(choice: PoseModelChoice) {
@@ -280,31 +423,82 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleRecording() {
+        val tp = _uiState.value.twoPhone
         if (_uiState.value.isRecording) {
-            finishAndSaveRecording()
-        } else {
-            synchronized(recordedBuffer) { recordedBuffer.clear() }
-            recordingStartElapsedMs = SystemClock.elapsedRealtime()
-            _uiState.update {
-                it.copy(
-                    isRecording = true,
-                    recordingElapsedMs = 0L,
-                    recordedFrameCount = 0,
-                    statusBannerMessage = null
-                )
+            finishAndSaveRecording(triggeredRemotely = false)
+            return
+        }
+
+        if (tp.isTwoPhoneActive) {
+            when (tp.stage) {
+                TwoPhoneStage.PAIRED_READY, TwoPhoneStage.WAITING_PEER_START -> {
+                    twoPhoneCoordinator.onLocalRecordPressed()
+                }
+                else -> {
+                    _uiState.update {
+                        it.copy(statusBannerMessage = "Pair the hub and guest phones with the QR code before recording.")
+                    }
+                }
             }
+            return
+        }
+
+        activeTwoPhoneTrialId = null
+        activeTwoPhoneRole = TwoPhoneRole.NONE
+        recordingStartGravity = _uiState.value.calibration.gravityVectorCam
+        synchronized(recordedBuffer) { recordedBuffer.clear() }
+        recordingStartElapsedMs = SystemClock.elapsedRealtime()
+        _uiState.update {
+            it.copy(
+                isRecording = true,
+                recordingElapsedMs = 0L,
+                recordedFrameCount = 0,
+                statusBannerMessage = null
+            )
         }
     }
 
-    private fun finishAndSaveRecording() {
+    private fun beginTwoPhoneSyncedRecording(trialId: String, role: TwoPhoneRole) {
+        activeTwoPhoneTrialId = trialId
+        activeTwoPhoneRole = role
+        pendingHubStream = null
+        pendingGuestStream = null
+        recordingStartGravity = _uiState.value.calibration.gravityVectorCam
+        val preRoll = preRollRing.drainSnapshot()
+        synchronized(recordedBuffer) {
+            recordedBuffer.clear()
+            recordedBuffer.addAll(preRoll)
+        }
+        recordingStartElapsedMs = SystemClock.elapsedRealtime()
+        _uiState.update {
+            it.copy(
+                isRecording = true,
+                recordingElapsedMs = 0L,
+                recordedFrameCount = preRoll.size,
+                statusBannerMessage = null
+            )
+        }
+    }
+
+    private fun finishAndSaveRecording(triggeredRemotely: Boolean) {
         val captured: List<PoseFrame>
         synchronized(recordedBuffer) {
             captured = recordedBuffer.toList()
             recordedBuffer.clear()
         }
+        val stopGravity = _uiState.value.calibration.gravityVectorCam
         val durationMs = (SystemClock.elapsedRealtime() - recordingStartElapsedMs).coerceAtLeast(100L)
         val stateSnapshot = _uiState.value
+        val trialId = activeTwoPhoneTrialId
+        val role = activeTwoPhoneRole
+        activeTwoPhoneTrialId = null
+        activeTwoPhoneRole = TwoPhoneRole.NONE
+
         _uiState.update { it.copy(isRecording = false, recordingElapsedMs = 0L, recordedFrameCount = 0) }
+
+        if (trialId != null && !triggeredRemotely) {
+            twoPhoneCoordinator.notifyPeerStop()
+        }
 
         if (captured.size < 5) {
             _uiState.update {
@@ -316,37 +510,143 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
         val fps = ((captured.size * 1000f) / durationMs).coerceIn(5f, 120f)
         val tag = stateSnapshot.selectedActivityTag
         val sessionNumber = stateSnapshot.sessions.size + 1
-        val session = CaptureSession(
+        val modelDisplayName = stateSnapshot.settings.modelChoice.displayName
+        val monocularSession = CaptureSession(
             id = UUID.randomUUID().toString(),
-            title = "$tag #$sessionNumber",
+            title = if (trialId != null) "$tag (${role.name.lowercase(Locale.US)} view)" else "$tag #$sessionNumber",
             activityTag = tag,
             createdAtEpochMs = System.currentTimeMillis(),
             durationMs = durationMs,
             fps = fps,
             frameCount = captured.size,
-            modelName = stateSnapshot.settings.modelChoice.displayName,
+            modelName = modelDisplayName,
             calibration = stateSnapshot.calibration,
             summaryMetrics = JointAngleCalculator.summarizeSession(captured, fps),
             frames = captured,
             frameWidth = stateSnapshot.liveFrameWidth.coerceAtLeast(1),
-            frameHeight = stateSnapshot.liveFrameHeight.coerceAtLeast(1)
+            frameHeight = stateSnapshot.liveFrameHeight.coerceAtLeast(1),
+            reconstruction = Reconstruction.Monocular,
+            trialId = trialId
         )
 
         viewModelScope.launch {
-            repository.saveSession(session)
+            // Spec §1: Guest saves local monocular file without uploading a duplicate cloud skeleton
+            val enqueueCloud = role != TwoPhoneRole.GUEST
+            repository.saveSession(monocularSession, enqueueCloudSync = enqueueCloud)
             val all = repository.loadAllSessions()
+            val syncLbl = repository.syncStatusLabel()
             _uiState.update {
                 it.copy(
                     sessions = all,
-                    selectedSession = session,
+                    selectedSession = monocularSession,
                     playbackFrameIndex = 0,
-                    statusBannerMessage = String.format(
-                        Locale.US,
-                        "Session saved (%d frames at %.1f fps)",
-                        captured.size,
-                        fps
-                    )
+                    syncStatusLabel = syncLbl,
+                    statusBannerMessage = if (trialId == null) {
+                        String.format(Locale.US, "Session saved (%d frames at %.1f fps)", captured.size, fps)
+                    } else null
                 )
+            }
+
+            if (trialId != null) {
+                val movedTooMuch = Vec3.angleDegrees(recordingStartGravity, stopGravity) > 5.0f
+                val streamGravity = if (movedTooMuch) {
+                    Vec3(Float.NaN, Float.NaN, Float.NaN)
+                } else {
+                    recordingStartGravity
+                }
+                val localSoA = withContext(Dispatchers.Default) {
+                    PoseStreamSoA.fromFrames(
+                        frames = captured,
+                        frameWidth = monocularSession.frameWidth,
+                        frameHeight = monocularSession.frameHeight,
+                        calibration = stateSnapshot.calibration,
+                        modelName = modelDisplayName,
+                        startGravity = streamGravity
+                    )
+                }
+
+                when (role) {
+                    TwoPhoneRole.GUEST -> {
+                        val sent = withContext(Dispatchers.IO) {
+                            twoPhoneCoordinator.sendGuestKc2vStream(localSoA)
+                        }
+                        _uiState.update {
+                            it.copy(
+                                statusBannerMessage = if (sent) {
+                                    "Sent 2D landmarks to hub phone. Local monocular trial kept."
+                                } else {
+                                    MultiviewTriangulator.ERR_OTHER_PHONE_LEFT
+                                }
+                            )
+                        }
+                    }
+
+                    TwoPhoneRole.HUB -> {
+                        pendingHubStream = localSoA
+                        pendingHubStopGravity = stopGravity
+                        tryRunHubTriangulation(trialId)
+                    }
+
+                    TwoPhoneRole.NONE -> Unit
+                }
+            }
+        }
+    }
+
+    private fun tryRunHubTriangulation(trialId: String) {
+        val hubSoA = pendingHubStream ?: return
+        val guestSoA = pendingGuestStream ?: return
+        pendingHubStream = null
+        pendingGuestStream = null
+
+        twoPhoneCoordinator.markHubSolving()
+        val calSnap = _uiState.value.calibration
+        val tagSnap = _uiState.value.selectedActivityTag
+        val stopG = pendingHubStopGravity
+
+        viewModelScope.launch {
+            val outcome = withContext(Dispatchers.Default) {
+                MultiviewTriangulator.solveTwoPhoneTrial(
+                    trialId = trialId,
+                    title = "$tagSnap (3D Triangulated)",
+                    activityTag = tagSnap,
+                    hub = hubSoA,
+                    guest = guestSoA,
+                    hubCalibration = calSnap,
+                    hubStopGravity = stopG
+                )
+            }
+
+            when (outcome) {
+                is MultiviewSolveOutcome.Success -> {
+                    repository.saveSession(outcome.session, enqueueCloudSync = true)
+                    val updatedSessions = repository.loadAllSessions()
+                    val syncLbl = repository.syncStatusLabel()
+                    val msg = outcome.advisoryMessage ?: String.format(
+                        Locale.US,
+                        "Two-phone DLT solved (%d frames, sync lag %.1f frames)",
+                        outcome.session.frameCount,
+                        outcome.lagFrames
+                    )
+                    twoPhoneCoordinator.markHubCompleted(msg)
+                    _uiState.update {
+                        it.copy(
+                            sessions = updatedSessions,
+                            selectedSession = outcome.session,
+                            playbackFrameIndex = 0,
+                            syncStatusLabel = syncLbl,
+                            statusBannerMessage = msg,
+                            navigateToDestinationSignal = UiDestination.SESSIONS
+                        )
+                    }
+                }
+
+                is MultiviewSolveOutcome.Failure -> {
+                    twoPhoneCoordinator.markHubError(outcome.message)
+                    _uiState.update {
+                        it.copy(statusBannerMessage = outcome.message)
+                    }
+                }
             }
         }
     }
@@ -361,10 +661,6 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repository.saveCalibration(updated) }
     }
 
-    /**
-     * Runs a 3-second guided standing neutral / T-pose capture, averaging landmarks
-     * to compute subject metric scaling, neutral joint zeroing offsets, and camera leveling.
-     */
     fun runGuidedNeutralCalibration() {
         if (_uiState.value.isCalibratingCountdown) return
         calibrationJob?.cancel()
@@ -378,7 +674,6 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
                 delay(900L)
             }
 
-            // Collect 15 frames (~0.5s) in upright neutral pose
             val collected = mutableListOf<List<LandmarkPoint>>()
             repeat(15) {
                 _uiState.value.liveFrame?.landmarks?.let { lms ->
@@ -396,7 +691,6 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             if (averagedLandmarks.size == 33) {
-                // Evaluate raw uncalibrated standing angles to capture neutral joint offsets
                 val uncalibratedRef = currentCal.copy(isCalibrated = false)
                 val neutralAngles = JointAngleCalculator.calculate(averagedLandmarks, uncalibratedRef)
                 val calibrated = GravityAligner.calibrateNeutralPose(
@@ -465,12 +759,15 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
             prev.captureQuality != newSettings.captureQuality ||
             (prev.modelChoice == PoseModelChoice.BIOMECH_SIMULATOR) != (newSettings.modelChoice == PoseModelChoice.BIOMECH_SIMULATOR)
 
-        sensorMonitor.isFrontCameraActive = newSettings.useFrontCamera
+        val effectiveFront = if (_uiState.value.twoPhone.locksBackWidestZoom) false else newSettings.useFrontCamera
+        sensorMonitor.isFrontCameraActive = effectiveFront
         val calSnap = _uiState.value.calibration
         _uiState.update { it.copy(settings = newSettings) }
         viewModelScope.launch(Dispatchers.Default) {
             coordinator.configure(newSettings, calSnap)
             repository.saveSettings(newSettings)
+            val syncLbl = repository.syncStatusLabel()
+            _uiState.update { it.copy(syncStatusLabel = syncLbl) }
         }
 
         if (cameraConfigChanged) {
@@ -484,7 +781,7 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
                         lifecycleOwner = owner,
                         previewView = pv,
                         quality = newSettings.captureQuality,
-                        frontCamera = newSettings.useFrontCamera
+                        frontCamera = effectiveFront
                     )
                 }
             }
@@ -580,6 +877,8 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
         cloudListen = gateway.listen(uid) { payloads, settings ->
             viewModelScope.launch {
                 repository.applyCloudPayloads(uid, payloads, settings)
+                val reloadedSettings = repository.loadSettings()
+                _uiState.update { it.copy(settings = reloadedSettings) }
                 publishSessions()
             }
         }
@@ -594,6 +893,8 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
             repository.applyCloudPayloads(uid, snap.sessionPayloads, snap.settingsPayload)
         }
         repository.drainCloud(gateway.online())
+        val reloadedSettings = repository.loadSettings()
+        _uiState.update { it.copy(settings = reloadedSettings) }
         publishSessions()
     }
 
@@ -618,11 +919,13 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.deleteSession(session.id)
             val remaining = repository.loadAllSessions()
+            val syncLbl = repository.syncStatusLabel()
             _uiState.update {
                 it.copy(
                     sessions = remaining,
                     selectedSession = remaining.firstOrNull(),
-                    playbackFrameIndex = 0
+                    playbackFrameIndex = 0,
+                    syncStatusLabel = syncLbl
                 )
             }
         }
@@ -729,7 +1032,7 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         cloudListen?.stop()
         cloudListen = null
-        super.onCleared()
+        twoPhoneCoordinator.teardownNetwork()
         sensorMonitor.stop()
         cameraController.stop()
         coordinator.close()

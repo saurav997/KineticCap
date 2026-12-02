@@ -25,7 +25,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kineticcap.mocap.domain.model.PoseFrame
-import com.kineticcap.mocap.ui.theme.KineticPalette
+import com.kineticcap.mocap.ui.theme.KineticTheme
 import com.kineticcap.mocap.ui.theme.TabularTelemetryStyle
 import java.util.Locale
 
@@ -74,6 +74,7 @@ fun KinematicsWaveformChart(
     onScrubFrame: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val c = KineticTheme.colors
     val safeIndex = currentFrameIndex.coerceIn(0, (frames.size - 1).coerceAtLeast(0))
     val currentRight = if (frames.isNotEmpty()) selectedChannel.rightExtractor(frames[safeIndex]) else 0f
     val currentLeft = if (frames.isNotEmpty()) selectedChannel.leftExtractor(frames[safeIndex]) else 0f
@@ -81,8 +82,8 @@ fun KinematicsWaveformChart(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(KineticPalette.GoniometerPanel, RoundedCornerShape(10.dp))
-            .border(1.dp, KineticPalette.PanelHairline, RoundedCornerShape(10.dp))
+            .background(c.surfacePanel, RoundedCornerShape(12.dp))
+            .border(1.dp, c.hairline, RoundedCornerShape(12.dp))
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -94,16 +95,16 @@ fun KinematicsWaveformChart(
             Text(
                 text = selectedChannel.label,
                 style = MaterialTheme.typography.titleMedium,
-                color = KineticPalette.CalibrationChalk
+                color = c.inkPrimary
             )
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text(
                     text = String.format(Locale.US, "Right %.1f°", currentRight),
-                    style = TabularTelemetryStyle.copy(fontSize = 13.sp, color = KineticPalette.SagittalTeal)
+                    style = TabularTelemetryStyle.copy(fontSize = 13.sp, color = c.sagittalTeal)
                 )
                 Text(
                     text = String.format(Locale.US, "Left %.1f°", currentLeft),
-                    style = TabularTelemetryStyle.copy(fontSize = 13.sp, color = KineticPalette.ContralateralAmber)
+                    style = TabularTelemetryStyle.copy(fontSize = 13.sp, color = c.contralateralAmber)
                 )
             }
         }
@@ -154,11 +155,10 @@ fun KinematicsWaveformChart(
                 return h - ((safe - yMin) / ySpan) * h
             }
 
-            // Zero neutral reference line
             if (0f in yMin..yMax) {
                 val zeroY = mapY(0f)
                 drawLine(
-                    color = KineticPalette.PanelHairline,
+                    color = c.hairline,
                     start = Offset(0f, zeroY),
                     end = Offset(w, zeroY),
                     strokeWidth = 1.dp.toPx()
@@ -184,19 +184,18 @@ fun KinematicsWaveformChart(
 
             drawPath(
                 path = leftPath,
-                color = KineticPalette.ContralateralAmber,
+                color = c.contralateralAmber,
                 style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
             )
             drawPath(
                 path = rightPath,
-                color = KineticPalette.SagittalTeal,
+                color = c.sagittalTeal,
                 style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
             )
 
-            // Playhead vertical cursor
             val cursorX = (safeIndex / lastIdx) * w
             drawLine(
-                color = KineticPalette.CalibrationChalk.copy(alpha = 0.85f),
+                color = c.inkPrimary.copy(alpha = 0.85f),
                 start = Offset(cursorX, 0f),
                 end = Offset(cursorX, h),
                 strokeWidth = 1.5.dp.toPx()

@@ -3,80 +3,72 @@ package com.kineticcap.mocap.ui.guide
 import com.kineticcap.mocap.ui.UiDestination
 
 /**
- * The in-app guide. Add a step here whenever a feature ships.
- * The `update-tutorial` workflow is the only supported way to extend this list
- * after a feature lands, so the guide cannot lag behind the product.
+ * Interactive OpenCap-style step-by-step tutorial walkthrough catalog.
+ * Drives the live screen tour on first launch and whenever Tutorial mode is enabled in Settings.
  */
 data class TutorialStep(
     val id: String,
     val title: String,
     val body: String,
-    val opens: UiDestination
+    val actionHint: String,
+    val opens: UiDestination,
+    val prefersTwoPhoneMode: Boolean = false
 )
 
 object TutorialCatalog {
-    const val revision: Int = 3
+    const val revision: Int = 4
 
     val steps: List<TutorialStep> = listOf(
         TutorialStep(
-            id = "record",
-            title = "Record a movement",
-            body = "Stand far enough back that your head and feet stay in frame. Tap Record, move, then tap Save.",
-            opens = UiDestination.RECORD
-        ),
-        TutorialStep(
-            id = "setup",
-            title = "Set your height",
-            body = "Enter height and mass, hold still, and capture a relaxed stance. Angles then start near zero.",
+            id = "setup_rig",
+            title = "Position phones and enter height",
+            body = "Enter exact height and mass, then place each phone 2.5 to 3.5 m away at waist height so head and feet stay inside the frame.",
+            actionHint = "For two-phone 3D capture, set tripods 30° to 45° apart facing the movement zone.",
             opens = UiDestination.SETUP
         ),
         TutorialStep(
-            id = "sessions",
-            title = "Look back at a session",
-            body = "Open a saved session, drag through the movement, and export a file when you want it on a computer.",
+            id = "neutral_pose",
+            title = "Capture a motionless neutral stance",
+            body = "Stand upright and relaxed for 3 seconds while tapping Capture neutral pose so joint angles zero cleanly and segment lengths scale.",
+            actionHint = "Do not move or tilt the tripod after calibration; a 5° IMU guard checks rig stability.",
+            opens = UiDestination.SETUP
+        ),
+        TutorialStep(
+            id = "pair_qr",
+            title = "Pair two phones with one QR code",
+            body = "Switch Record to Two phones on the same Wi-Fi, tap Start as hub on phone A, and scan the trial QR code from phone B.",
+            actionHint = "Both rear cameras lock to their widest view automatically so focal length stays constant.",
+            opens = UiDestination.RECORD,
+            prefersTwoPhoneMode = true
+        ),
+        TutorialStep(
+            id = "arm_raise_sync",
+            title = "Sync cameras with one arm raise",
+            body = "Tap Record on both phones, face the hub, and raise both arms briskly once before your movement so sub-frame velocity sync locks.",
+            actionHint = "A 3-second pre-roll buffer keeps early arm raises, and tapping Save on either phone stops both.",
+            opens = UiDestination.RECORD,
+            prefersTwoPhoneMode = true
+        ),
+        TutorialStep(
+            id = "single_zoom",
+            title = "Frame single-phone capture cleanly",
+            body = "In Single phone mode both cameras open at their widest view, and you can pinch or slide from Wide when framing smaller rooms.",
+            actionHint = "MediaPipe Lite runs fastest for real-time feedback; switch models anytime in the top strip.",
+            opens = UiDestination.RECORD
+        ),
+        TutorialStep(
+            id = "sessions_3d",
+            title = "Review 3D kinematics and export",
+            body = "After Save, the hub triangulates a Two-phone DLT 3D skeleton in Sessions ready for waveform scrubbing and OpenSim TRC or MOT export.",
+            actionHint = "After sync, another device signed into the same account sees the sessions.",
             opens = UiDestination.SESSIONS
         ),
         TutorialStep(
-            id = "model",
-            title = "Stay with the smooth model",
-            body = "Lite is the default because it keeps up. Change the model on Record only if the skeleton slips.",
-            opens = UiDestination.RECORD
-        ),
-        TutorialStep(
-            id = "heat",
-            title = "Let the phone cool itself",
-            body = "Settings slows the camera when the phone gets hot. Leave the computer address empty unless you are sending a session to a desktop.",
+            id = "account_offline",
+            title = "Sign in and keep recording offline",
+            body = "Open Settings to sign in with email or switch Daylight lab and Night studio themes. The app works offline and syncs later.",
+            actionHint = "Toggle Tutorial mode in Settings anytime to keep setup checklists visible or replay this tour.",
             opens = UiDestination.SETTINGS
-        ),
-        TutorialStep(
-            id = "zoom",
-            title = "Widen the frame",
-            body = "Pinch the picture, or slide from Wide toward a closer view. Both cameras open at the widest view they can make.",
-            opens = UiDestination.RECORD
-        ),
-        TutorialStep(
-            id = "signin",
-            title = "Create an account",
-            body = "Open Settings and sign in with email and a password, or create an account if this is your first phone.",
-            opens = UiDestination.SETTINGS
-        ),
-        TutorialStep(
-            id = "offline",
-            title = "Keep recording offline",
-            body = "The app works offline. A session you save with no network stays on this phone until it can sync.",
-            opens = UiDestination.RECORD
-        ),
-        TutorialStep(
-            id = "multidevice",
-            title = "Open your other device",
-            body = "After sync, another device signed into the same account sees the sessions.",
-            opens = UiDestination.SESSIONS
-        ),
-        TutorialStep(
-            id = "guide",
-            title = "This guide grows with the app",
-            body = "Each new feature adds a step here. Open Guide again any time you forget a gesture.",
-            opens = UiDestination.GUIDE
         )
     )
 }

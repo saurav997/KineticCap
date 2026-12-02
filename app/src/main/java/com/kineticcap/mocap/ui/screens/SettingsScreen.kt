@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,8 +16,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Slider
@@ -24,6 +25,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,14 +33,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kineticcap.mocap.domain.model.CaptureQuality
 import com.kineticcap.mocap.domain.model.HardwareDelegate
 import com.kineticcap.mocap.domain.model.PipelineSettings
 import com.kineticcap.mocap.domain.model.PoseModelChoice
+import com.kineticcap.mocap.domain.model.ThemePreference
 import com.kineticcap.mocap.ui.MocapUiState
-import com.kineticcap.mocap.ui.theme.KineticPalette
+import com.kineticcap.mocap.ui.theme.KineticTheme
 import com.kineticcap.mocap.ui.theme.TabularTelemetryStyle
 import java.util.Locale
 
@@ -48,11 +54,13 @@ fun SettingsScreen(
     onUpdateSettings: (PipelineSettings) -> Unit,
     onUpdateAnthropometrics: (heightCm: Float, massKg: Float) -> Unit,
     onPickOnnxModelFile: () -> Unit,
+    modifier: Modifier = Modifier,
+    onStartInteractiveTutorial: () -> Unit = {},
     onCreateAccount: (String, String) -> Unit = { _, _ -> },
     onSignIn: (String, String) -> Unit = { _, _ -> },
-    onSignOut: () -> Unit = {},
-    modifier: Modifier = Modifier
+    onSignOut: () -> Unit = {}
 ) {
+    val c = KineticTheme.colors
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     val s = uiState.settings
@@ -61,7 +69,7 @@ fun SettingsScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(KineticPalette.ObsidianSlate)
+            .background(c.canvasBg)
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -69,14 +77,79 @@ fun SettingsScreen(
         Text(
             text = "Settings",
             style = MaterialTheme.typography.headlineSmall,
-            color = KineticPalette.CalibrationChalk
+            color = c.inkPrimary
         )
-        Text(
-            text = uiState.syncStatusLabel,
-            style = MaterialTheme.typography.bodyMedium,
-            color = KineticPalette.CalibrationChalk
-        )
-        SettingsSectionCard(title = "Account") {
+
+        // 1. Appearance (Light / Dark / System) & Guided Tutorial Mode
+        SettingsSectionCard(title = "Appearance & guided tutorial") {
+            Text(
+                text = "Studio appearance",
+                style = MaterialTheme.typography.labelMedium,
+                color = c.inkSecondary
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(c.elevatedSurface)
+                    .border(1.dp, c.hairline, RoundedCornerShape(10.dp))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                ThemePreference.entries.forEach { pref ->
+                    val selected = s.themePreference == pref
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("theme_${pref.name}")
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (selected) c.sagittalTeal else Color.Transparent)
+                            .clickable { onUpdateSettings(s.copy(themePreference = pref)) }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = pref.displayName,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (selected) c.onAccent else c.inkSecondary
+                        )
+                    }
+                }
+            }
+
+            ToggleRow(
+                label = "Keep OpenCap setup & sync tutorial checklists visible",
+                checked = s.tutorialModeEnabled,
+                onCheckedChange = { onUpdateSettings(s.copy(tutorialModeEnabled = it)) },
+                tag = "switch_tutorial_mode"
+            )
+
+            OutlinedButton(
+                onClick = onStartInteractiveTutorial,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("btn_launch_walkthrough")
+            ) {
+                Text(
+                    text = "Launch step-by-step multidevice setup tour",
+                    color = c.sagittalTeal
+                )
+            }
+        }
+
+        // 2. Cloud Account & Offline Outbox Sync
+        SettingsSectionCard(title = "Account & cloud sync") {
+            Text(
+                text = uiState.syncStatusLabel,
+                style = MaterialTheme.typography.bodyMedium,
+                color = c.sagittalTeal
+            )
+            Text(
+                text = "Sessions and settings save to Room first and upload automatically when online. Pose frames remain private on the phone that recorded them.",
+                style = MaterialTheme.typography.bodySmall,
+                color = c.inkSecondary
+            )
             OutlinedTextField(
                 value = email,
                 onValueChange = { email = it },
@@ -92,50 +165,64 @@ fun SettingsScreen(
                 singleLine = true
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = { onCreateAccount(email, password) }) { Text("Create account") }
-                TextButton(onClick = { onSignIn(email, password) }) { Text("Sign in") }
-                TextButton(onClick = onSignOut) { Text("Sign out") }
+                TextButton(onClick = { onCreateAccount(email, password) }) {
+                    Text("Create account", color = c.sagittalTeal)
+                }
+                TextButton(onClick = { onSignIn(email, password) }) {
+                    Text("Sign in", color = c.inkPrimary)
+                }
+                TextButton(onClick = onSignOut) {
+                    Text("Sign out", color = c.inkSecondary)
+                }
             }
         }
 
-        // Subject Anthropometrics Quick Control (synced with CalibrationProfile)
+        // 3. Subject Anthropometrics Quick Control
         SettingsSectionCard(title = "Subject anthropometrics") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("Subject standing height", style = MaterialTheme.typography.bodyMedium, color = KineticPalette.MutedSteel)
+                Text("Subject standing height", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
                 Text(
                     String.format(Locale.US, "%.0f cm", cal.subjectHeightCm),
-                    style = TabularTelemetryStyle.copy(fontSize = 13.sp, color = KineticPalette.SagittalTeal)
+                    style = TabularTelemetryStyle.copy(fontSize = 13.sp, color = c.sagittalTeal)
                 )
             }
             Slider(
                 value = cal.subjectHeightCm,
                 onValueChange = { onUpdateAnthropometrics(it, cal.subjectMassKg) },
                 valueRange = 120f..215f,
-                colors = SliderDefaults.colors(thumbColor = KineticPalette.SagittalTeal, activeTrackColor = KineticPalette.SagittalTeal)
+                colors = SliderDefaults.colors(
+                    thumbColor = c.sagittalTeal,
+                    activeTrackColor = c.sagittalTeal,
+                    inactiveTrackColor = c.elevatedSurface
+                )
             )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("Subject body mass", style = MaterialTheme.typography.bodyMedium, color = KineticPalette.MutedSteel)
+                Text("Subject body mass", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
                 Text(
                     String.format(Locale.US, "%.0f kg", cal.subjectMassKg),
-                    style = TabularTelemetryStyle.copy(fontSize = 13.sp, color = KineticPalette.ContralateralAmber)
+                    style = TabularTelemetryStyle.copy(fontSize = 13.sp, color = c.contralateralAmber)
                 )
             }
             Slider(
                 value = cal.subjectMassKg,
                 onValueChange = { onUpdateAnthropometrics(cal.subjectHeightCm, it) },
                 valueRange = 35f..150f,
-                colors = SliderDefaults.colors(thumbColor = KineticPalette.ContralateralAmber, activeTrackColor = KineticPalette.ContralateralAmber)
+                colors = SliderDefaults.colors(
+                    thumbColor = c.contralateralAmber,
+                    activeTrackColor = c.contralateralAmber,
+                    inactiveTrackColor = c.elevatedSurface
+                )
             )
         }
 
-        // Pose Estimator Model Selection
+        // 4. Pose Estimator Model Selection
         SettingsSectionCard(title = "On-device pose estimator") {
             PoseModelChoice.entries.forEach { choice ->
                 Row(
@@ -148,18 +235,18 @@ fun SettingsScreen(
                     RadioButton(
                         selected = s.modelChoice == choice,
                         onClick = { onUpdateSettings(s.copy(modelChoice = choice)) },
-                        colors = RadioButtonDefaults.colors(selectedColor = KineticPalette.SagittalTeal)
+                        colors = RadioButtonDefaults.colors(selectedColor = c.sagittalTeal)
                     )
                     Column(modifier = Modifier.padding(start = 6.dp)) {
                         Text(
                             text = choice.displayName,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = KineticPalette.CalibrationChalk
+                            color = c.inkPrimary
                         )
                         Text(
                             text = choice.subtitle,
                             style = MaterialTheme.typography.bodySmall,
-                            color = KineticPalette.MutedSteel
+                            color = c.inkSecondary
                         )
                     }
                 }
@@ -167,24 +254,25 @@ fun SettingsScreen(
 
             Button(
                 onClick = onPickOnnxModelFile,
-                colors = ButtonDefaults.buttonColors(containerColor = KineticPalette.ElevatedInstrument),
+                colors = ButtonDefaults.buttonColors(containerColor = c.elevatedSurface),
+                shape = RoundedCornerShape(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, KineticPalette.SagittalTeal, RoundedCornerShape(20.dp))
+                    .border(1.dp, c.sagittalTeal, RoundedCornerShape(10.dp))
             ) {
                 Text(
                     text = "Import local .onnx or .task pose model",
-                    color = KineticPalette.SagittalTeal
+                    color = c.sagittalTeal
                 )
             }
         }
 
-        // Hardware Acceleration & Camera Stream
+        // 5. Hardware Acceleration & Camera Stream
         SettingsSectionCard(title = "Hardware acceleration & camera") {
             Text(
                 text = "Execution delegate",
                 style = MaterialTheme.typography.labelMedium,
-                color = KineticPalette.MutedSteel
+                color = c.inkSecondary
             )
             HardwareDelegate.entries.forEach { del ->
                 Row(
@@ -196,12 +284,12 @@ fun SettingsScreen(
                     RadioButton(
                         selected = s.delegate == del,
                         onClick = { onUpdateSettings(s.copy(delegate = del)) },
-                        colors = RadioButtonDefaults.colors(selectedColor = KineticPalette.SagittalTeal)
+                        colors = RadioButtonDefaults.colors(selectedColor = c.sagittalTeal)
                     )
                     Text(
                         text = del.displayName,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = KineticPalette.CalibrationChalk
+                        color = c.inkPrimary
                     )
                 }
             }
@@ -209,7 +297,7 @@ fun SettingsScreen(
             Text(
                 text = "Camera capture preset",
                 style = MaterialTheme.typography.labelMedium,
-                color = KineticPalette.MutedSteel,
+                color = c.inkSecondary,
                 modifier = Modifier.padding(top = 6.dp)
             )
             CaptureQuality.entries.forEach { q ->
@@ -222,51 +310,59 @@ fun SettingsScreen(
                     RadioButton(
                         selected = s.captureQuality == q,
                         onClick = { onUpdateSettings(s.copy(captureQuality = q)) },
-                        colors = RadioButtonDefaults.colors(selectedColor = KineticPalette.ContralateralAmber)
+                        colors = RadioButtonDefaults.colors(selectedColor = c.contralateralAmber)
                     )
                     Text(
                         text = q.displayName,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = KineticPalette.CalibrationChalk
+                        color = c.inkPrimary
                     )
                 }
             }
         }
 
-        // Signal Filtering, 43-Marker Enhancer & Overlay Controls
+        // 6. Signal Filtering & Overlay Controls
         SettingsSectionCard(title = "Signal filtering & marker augmentation") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("1€ real-time min cutoff", style = MaterialTheme.typography.bodyMedium, color = KineticPalette.MutedSteel)
+                Text("1€ real-time min cutoff", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
                 Text(
                     String.format(Locale.US, "%.2f Hz", s.oneEuroMinCutoffHz),
-                    style = TabularTelemetryStyle.copy(fontSize = 13.sp, color = KineticPalette.SagittalTeal)
+                    style = TabularTelemetryStyle.copy(fontSize = 13.sp, color = c.sagittalTeal)
                 )
             }
             Slider(
                 value = s.oneEuroMinCutoffHz,
                 onValueChange = { onUpdateSettings(s.copy(oneEuroMinCutoffHz = it)) },
                 valueRange = 0.4f..4.0f,
-                colors = SliderDefaults.colors(thumbColor = KineticPalette.SagittalTeal, activeTrackColor = KineticPalette.SagittalTeal)
+                colors = SliderDefaults.colors(
+                    thumbColor = c.sagittalTeal,
+                    activeTrackColor = c.sagittalTeal,
+                    inactiveTrackColor = c.elevatedSurface
+                )
             )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("Butterworth offline export cutoff", style = MaterialTheme.typography.bodyMedium, color = KineticPalette.MutedSteel)
+                Text("Butterworth offline export cutoff", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
                 Text(
                     String.format(Locale.US, "%.1f Hz", s.butterworthExportCutoffHz),
-                    style = TabularTelemetryStyle.copy(fontSize = 13.sp, color = KineticPalette.ContralateralAmber)
+                    style = TabularTelemetryStyle.copy(fontSize = 13.sp, color = c.contralateralAmber)
                 )
             }
             Slider(
                 value = s.butterworthExportCutoffHz,
                 onValueChange = { onUpdateSettings(s.copy(butterworthExportCutoffHz = it)) },
                 valueRange = 2.0f..14.0f,
-                colors = SliderDefaults.colors(thumbColor = KineticPalette.ContralateralAmber, activeTrackColor = KineticPalette.ContralateralAmber)
+                colors = SliderDefaults.colors(
+                    thumbColor = c.contralateralAmber,
+                    activeTrackColor = c.contralateralAmber,
+                    inactiveTrackColor = c.elevatedSurface
+                )
             )
 
             ToggleRow(
@@ -291,12 +387,12 @@ fun SettingsScreen(
             )
         }
 
-        // Optional Offline FastAPI / Pose2Sim Server
+        // 7. Optional Offline FastAPI / Pose2Sim Server
         SettingsSectionCard(title = "Optional offline FastAPI / Pose2Sim server") {
             Text(
-                text = "Used only when explicitly sending recorded sessions from the Sessions screen to your local desktop OpenSim/Pose2Sim service (use http://127.0.0.1:8000 with `adb reverse tcp:8000 tcp:8000` over USB, or your PC LAN IP). All default processing runs strictly on-device.",
+                text = "Used only when sending recorded sessions from Sessions to a desktop OpenSim service. Two-phone QR triangulation runs directly on the hub phone CPU.",
                 style = MaterialTheme.typography.bodySmall,
-                color = KineticPalette.MutedSteel
+                color = c.inkSecondary
             )
             OutlinedTextField(
                 value = s.backendServerUrl,
@@ -314,18 +410,19 @@ private fun SettingsSectionCard(
     title: String,
     content: @Composable () -> Unit
 ) {
+    val c = KineticTheme.colors
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(KineticPalette.GoniometerPanel, RoundedCornerShape(10.dp))
-            .border(1.dp, KineticPalette.PanelHairline, RoundedCornerShape(10.dp))
+            .background(c.surfacePanel, RoundedCornerShape(12.dp))
+            .border(1.dp, c.hairline, RoundedCornerShape(12.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
             text = title,
             style = MaterialTheme.typography.titleMedium,
-            color = KineticPalette.CalibrationChalk
+            color = c.inkPrimary
         )
         content()
     }
@@ -335,8 +432,10 @@ private fun SettingsSectionCard(
 private fun ToggleRow(
     label: String,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    tag: String? = null
 ) {
+    val c = KineticTheme.colors
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -345,15 +444,18 @@ private fun ToggleRow(
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
-            color = KineticPalette.CalibrationChalk,
-            modifier = Modifier.weight(1f)
+            color = c.inkPrimary,
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 10.dp)
         )
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
+            modifier = if (tag != null) Modifier.testTag(tag) else Modifier,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = KineticPalette.ObsidianSlate,
-                checkedTrackColor = KineticPalette.SagittalTeal
+                checkedThumbColor = c.onAccent,
+                checkedTrackColor = c.sagittalTeal
             )
         )
     }

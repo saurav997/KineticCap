@@ -24,7 +24,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import com.kineticcap.mocap.ui.theme.KineticPalette
+import com.kineticcap.mocap.ui.theme.KineticTheme
 import kotlinx.coroutines.delay
 import kotlin.math.sin
 
@@ -32,10 +32,11 @@ private const val OPENING_WORD = "KineticCap"
 
 /**
  * The splash ring is already in the center. It eases downward, and the name
- * walks into the place the ring just left.
+ * walks into the place the ring just left, adapting cleanly to Daylight lab and Night studio.
  */
 @Composable
 fun OpeningRing(onFinished: () -> Unit) {
+    val c = KineticTheme.colors
     val context = LocalContext.current
     val reduceMotion = remember {
         Settings.Global.getFloat(
@@ -49,28 +50,28 @@ fun OpeningRing(onFinished: () -> Unit) {
 
     LaunchedEffect(reduceMotion) {
         if (reduceMotion) {
-            delay(700)
+            delay(500)
             onFinished()
             return@LaunchedEffect
         }
-        delay(360)
-        drop.animateTo(1f, tween(durationMillis = 780, easing = FastOutSlowInEasing))
+        delay(300)
+        drop.animateTo(1f, tween(durationMillis = 700, easing = FastOutSlowInEasing))
     }
     LaunchedEffect(reduceMotion) {
         if (reduceMotion) return@LaunchedEffect
-        delay(620)
-        walk.animateTo(1f, tween(durationMillis = 1200, easing = FastOutSlowInEasing))
-        delay(520)
+        delay(540)
+        walk.animateTo(1f, tween(durationMillis = 1050, easing = FastOutSlowInEasing))
+        delay(420)
         onFinished()
     }
 
-    val paper = KineticPalette.CalibrationChalk.toArgb()
+    val inkArgb = c.inkPrimary.toArgb()
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .testTag("opening_ring")
-            .background(KineticPalette.ObsidianSlate)
+            .background(c.canvasBg)
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val origin = Offset(size.width / 2f, size.height / 2f)
@@ -78,7 +79,7 @@ fun OpeningRing(onFinished: () -> Unit) {
             val ringRadius = 46.dp.toPx()
             val stroke = 5.dp.toPx()
             drawArc(
-                color = KineticPalette.CalibrationChalk,
+                color = c.inkPrimary,
                 startAngle = 0f,
                 sweepAngle = 360f,
                 useCenter = false,
@@ -87,13 +88,13 @@ fun OpeningRing(onFinished: () -> Unit) {
                 style = Stroke(width = stroke, cap = StrokeCap.Round)
             )
             drawCircle(
-                color = KineticPalette.SagittalTeal,
+                color = c.sagittalTeal,
                 radius = 5.dp.toPx(),
                 center = Offset(ringCenter.x, ringCenter.y - ringRadius)
             )
 
             val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = paper
+                color = inkArgb
                 textSize = 52.dp.toPx()
                 typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
                 textAlign = Paint.Align.CENTER
@@ -118,14 +119,14 @@ fun OpeningRing(onFinished: () -> Unit) {
 
                 if (index > 0) {
                     drawLine(
-                        color = KineticPalette.MutedSteel.copy(alpha = eased),
+                        color = c.inkSecondary.copy(alpha = eased),
                         start = joints[index - 1],
                         end = joints[index],
                         strokeWidth = 2.dp.toPx(),
                         cap = StrokeCap.Round
                     )
                     drawCircle(
-                        color = if (index % 2 == 0) KineticPalette.SagittalTeal else KineticPalette.ContralateralAmber,
+                        color = if (index % 2 == 0) c.sagittalTeal else c.contralateralAmber,
                         radius = 3.5.dp.toPx(),
                         center = joints[index],
                         alpha = eased

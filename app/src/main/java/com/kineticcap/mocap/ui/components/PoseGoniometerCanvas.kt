@@ -23,6 +23,7 @@ import com.kineticcap.mocap.domain.model.BodySide
 import com.kineticcap.mocap.domain.model.PoseFrame
 import com.kineticcap.mocap.domain.model.SkeletonTopology
 import com.kineticcap.mocap.ui.theme.KineticPalette
+import com.kineticcap.mocap.ui.theme.KineticTheme
 import java.util.Locale
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -46,6 +47,12 @@ fun PoseGoniometerCanvas(
     mirrorHorizontally: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    val themeColors = KineticTheme.colors
+    // Over live video we keep bright chalk axial bones for camera legibility; on clean studio wells we adapt to Light/Dark theme.
+    val axialColor = if (showBackdropGrid) themeColors.inkPrimary else KineticPalette.CalibrationChalk
+    val badgeBgColor = if (showBackdropGrid) themeColors.surfacePanel else KineticPalette.ObsidianSlate
+    val gridLineColor = if (showBackdropGrid) themeColors.hairline.copy(alpha = 0.65f) else KineticPalette.PanelHairline.copy(alpha = 0.42f)
+
     val labelPaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
@@ -59,7 +66,7 @@ fun PoseGoniometerCanvas(
         if (cw <= 2f || ch <= 2f) return@Canvas
 
         if (showBackdropGrid) {
-            drawOpticalReferenceGrid(cw, ch)
+            drawOpticalReferenceGrid(cw, ch, gridLineColor)
         }
 
         val frame = poseFrame ?: return@Canvas
@@ -99,7 +106,7 @@ fun PoseGoniometerCanvas(
         val floorY = maxOf(lAnkPx.yPx, rAnkPx.yPx) + 12.dp.toPx()
 
         drawLine(
-            color = KineticPalette.CalibrationChalk.copy(alpha = 0.25f),
+            color = axialColor.copy(alpha = 0.25f),
             start = Offset(midHipX, midHipY),
             end = Offset(midHipX, floorY.coerceAtMost(ch - 6f)),
             strokeWidth = 1.2.dp.toPx(),
@@ -108,7 +115,7 @@ fun PoseGoniometerCanvas(
         val crossR = 6.dp.toPx()
         val clampFloorY = floorY.coerceAtMost(ch - 8f)
         drawLine(
-            color = KineticPalette.TrackingLocked.copy(alpha = 0.80f),
+            color = themeColors.trackingLocked.copy(alpha = 0.80f),
             start = Offset(midHipX - crossR, clampFloorY),
             end = Offset(midHipX + crossR, clampFloorY),
             strokeWidth = 1.8.dp.toPx()
@@ -121,7 +128,7 @@ fun PoseGoniometerCanvas(
         )
         if (torsoConf >= 0.2f) {
             drawLine(
-                color = KineticPalette.CalibrationChalk.copy(alpha = 0.42f),
+                color = axialColor.copy(alpha = 0.42f),
                 start = Offset(midHipX, midHipY),
                 end = Offset(midShX, midShY),
                 strokeWidth = 2.0.dp.toPx(),
@@ -129,14 +136,14 @@ fun PoseGoniometerCanvas(
             )
             if (landmarks[BodyLandmarkIndex.NOSE.id].confidence >= 0.2f) {
                 drawLine(
-                    color = KineticPalette.CalibrationChalk.copy(alpha = 0.55f),
+                    color = axialColor.copy(alpha = 0.55f),
                     start = Offset(midShX, midShY),
                     end = Offset(headCenterX, headCenterY),
                     strokeWidth = 2.2.dp.toPx(),
                     cap = StrokeCap.Round
                 )
                 drawLine(
-                    color = KineticPalette.CalibrationChalk.copy(alpha = 0.45f),
+                    color = axialColor.copy(alpha = 0.45f),
                     start = Offset(headCenterX, headCenterY),
                     end = Offset(nosePx.xPx, nosePx.yPx),
                     strokeWidth = 1.6.dp.toPx(),
@@ -145,7 +152,7 @@ fun PoseGoniometerCanvas(
                 val craniumR = (kotlin.math.abs(midShY - headCenterY) * 0.42f)
                     .coerceIn(7.dp.toPx(), 20.dp.toPx())
                 drawCircle(
-                    color = KineticPalette.CalibrationChalk.copy(alpha = 0.28f),
+                    color = axialColor.copy(alpha = 0.28f),
                     radius = craniumR,
                     center = Offset(headCenterX, headCenterY),
                     style = Stroke(width = 1.4.dp.toPx())
@@ -213,10 +220,11 @@ fun PoseGoniometerCanvas(
 
             val pA = mapped[bone.start.id]
             val pB = mapped[bone.end.id]
+            if (!pA.xPx.isFinite() || !pA.yPx.isFinite() || !pB.xPx.isFinite() || !pB.yPx.isFinite()) continue
             val color = when (bone.side) {
-                BodySide.RIGHT -> KineticPalette.SagittalTeal
-                BodySide.LEFT -> KineticPalette.ContralateralAmber
-                BodySide.AXIAL -> KineticPalette.CalibrationChalk
+                BodySide.RIGHT -> themeColors.sagittalTeal
+                BodySide.LEFT -> themeColors.contralateralAmber
+                BodySide.AXIAL -> axialColor
             }.copy(alpha = (0.35f + 0.65f * conf).coerceIn(0.3f, 1.0f))
 
             drawLine(
@@ -236,14 +244,15 @@ fun PoseGoniometerCanvas(
             val lm = landmarks[id]
             if (lm.confidence < 0.2f) continue
             val pt = mapped[id]
+            if (!pt.xPx.isFinite() || !pt.yPx.isFinite()) continue
             val enumIdx = BodyLandmarkIndex.fromId(id)
             val ringColor = when (enumIdx.side) {
-                BodySide.RIGHT -> KineticPalette.SagittalTeal
-                BodySide.LEFT -> KineticPalette.ContralateralAmber
-                BodySide.AXIAL -> KineticPalette.CalibrationChalk
+                BodySide.RIGHT -> themeColors.sagittalTeal
+                BodySide.LEFT -> themeColors.contralateralAmber
+                BodySide.AXIAL -> axialColor
             }
             drawCircle(
-                color = KineticPalette.ObsidianSlate.copy(alpha = 0.85f),
+                color = badgeBgColor.copy(alpha = 0.85f),
                 radius = nodeOuterR,
                 center = Offset(pt.xPx, pt.yPx)
             )
@@ -254,7 +263,7 @@ fun PoseGoniometerCanvas(
                 style = Stroke(width = 1.8.dp.toPx())
             )
             drawCircle(
-                color = KineticPalette.CalibrationChalk,
+                color = axialColor,
                 radius = nodeInnerR,
                 center = Offset(pt.xPx, pt.yPx)
             )
@@ -265,21 +274,23 @@ fun PoseGoniometerCanvas(
             labelPaint.textSize = 11.5.dp.toPx()
             val rKneePt = mapped[BodyLandmarkIndex.RIGHT_KNEE.id]
             val lKneePt = mapped[BodyLandmarkIndex.LEFT_KNEE.id]
-            if (landmarks[BodyLandmarkIndex.RIGHT_KNEE.id].confidence >= 0.3f) {
+            if (landmarks[BodyLandmarkIndex.RIGHT_KNEE.id].confidence >= 0.3f && rKneePt.xPx.isFinite()) {
                 drawAngleCalloutTag(
                     text = String.format(Locale.US, "R %.0f°", frame.jointAngles.kneeFlexionRight),
                     anchorX = (rKneePt.xPx + 14.dp.toPx()).coerceIn(8f, cw - 52.dp.toPx()),
                     anchorY = rKneePt.yPx - 6.dp.toPx(),
-                    accent = KineticPalette.SagittalTeal,
+                    accent = themeColors.sagittalTeal,
+                    bgColor = badgeBgColor,
                     paint = labelPaint
                 )
             }
-            if (landmarks[BodyLandmarkIndex.LEFT_KNEE.id].confidence >= 0.3f) {
+            if (landmarks[BodyLandmarkIndex.LEFT_KNEE.id].confidence >= 0.3f && lKneePt.xPx.isFinite()) {
                 drawAngleCalloutTag(
                     text = String.format(Locale.US, "L %.0f°", frame.jointAngles.kneeFlexionLeft),
                     anchorX = (lKneePt.xPx - 52.dp.toPx()).coerceIn(8f, cw - 52.dp.toPx()),
                     anchorY = lKneePt.yPx - 6.dp.toPx(),
-                    accent = KineticPalette.ContralateralAmber,
+                    accent = themeColors.contralateralAmber,
+                    bgColor = badgeBgColor,
                     paint = labelPaint
                 )
             }
@@ -322,6 +333,7 @@ private fun DrawScope.drawAngleCalloutTag(
     anchorX: Float,
     anchorY: Float,
     accent: Color,
+    bgColor: Color,
     paint: Paint
 ) {
     val padX = 5.dp.toPx()
@@ -332,7 +344,7 @@ private fun DrawScope.drawAngleCalloutTag(
     val topY = anchorY - boxH * 0.5f
 
     drawRoundRect(
-        color = KineticPalette.ObsidianSlate.copy(alpha = 0.84f),
+        color = bgColor.copy(alpha = 0.88f),
         topLeft = Offset(anchorX, topY),
         size = Size(boxW, boxH),
         cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
@@ -389,9 +401,8 @@ private fun DrawScope.drawJointSectorArc(
     )
 }
 
-private fun DrawScope.drawOpticalReferenceGrid(w: Float, h: Float) {
+private fun DrawScope.drawOpticalReferenceGrid(w: Float, h: Float, gridColor: Color) {
     val step = 44.dp.toPx()
-    val gridColor = KineticPalette.PanelHairline.copy(alpha = 0.42f)
     var x = step
     while (x < w) {
         drawLine(gridColor, Offset(x, 0f), Offset(x, h), strokeWidth = 1f)

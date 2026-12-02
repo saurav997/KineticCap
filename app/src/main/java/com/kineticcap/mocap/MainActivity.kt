@@ -1,13 +1,12 @@
 package com.kineticcap.mocap
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
-import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -16,8 +15,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -29,7 +30,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Analytics
-import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
@@ -44,7 +44,9 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -57,41 +59,66 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.kineticcap.mocap.domain.model.ThemePreference
+import com.kineticcap.mocap.multiview.CaptureRigMode
 import com.kineticcap.mocap.ui.MocapViewModel
 import com.kineticcap.mocap.ui.UiDestination
+import com.kineticcap.mocap.ui.components.MocapTutorialOverlay
 import com.kineticcap.mocap.ui.components.OpeningRing
+import com.kineticcap.mocap.ui.components.TutorialModeContextBanner
+import com.kineticcap.mocap.ui.guide.TutorialCatalog
 import com.kineticcap.mocap.ui.screens.CalibrationScreen
 import com.kineticcap.mocap.ui.screens.CaptureStudioScreen
-import com.kineticcap.mocap.ui.screens.GuideScreen
 import com.kineticcap.mocap.ui.screens.SessionsAndExportScreen
 import com.kineticcap.mocap.ui.screens.SettingsScreen
 import com.kineticcap.mocap.ui.theme.KineticCapTheme
-import com.kineticcap.mocap.ui.theme.KineticPalette
+import com.kineticcap.mocap.ui.theme.KineticTheme
 
 private val DestinationIcons: Map<UiDestination, ImageVector> = mapOf(
     UiDestination.RECORD to Icons.Default.Videocam,
     UiDestination.SETUP to Icons.Default.Straighten,
     UiDestination.SESSIONS to Icons.Default.Analytics,
-    UiDestination.GUIDE to Icons.AutoMirrored.Filled.MenuBook,
     UiDestination.SETTINGS to Icons.Default.Tune
 )
 
-private const val GUIDE_PREFS = "kineticcap_ui"
-private const val GUIDE_SEEN = "guide_seen"
+private const val UI_PREFS = "kineticcap_ui"
+private const val PREF_TUTORIAL_SEEN = "tutorial_overlay_seen_v4"
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(0xFF14161C.toInt()),
-            navigationBarStyle = SystemBarStyle.dark(0xFF14161C.toInt())
+            statusBarStyle = SystemBarStyle.dark(0xFF12151B.toInt()),
+            navigationBarStyle = SystemBarStyle.dark(0xFF12151B.toInt())
         )
         super.onCreate(savedInstanceState)
         setContent {
-            KineticCapTheme {
-                KineticCapRootApp()
+            val vm: MocapViewModel = viewModel()
+            val uiState by vm.uiState.collectAsStateWithLifecycle()
+            val systemDark = isSystemInDarkTheme()
+            val isDark = when (uiState.settings.themePreference) {
+                ThemePreference.DARK -> true
+                ThemePreference.LIGHT -> false
+                ThemePreference.SYSTEM -> systemDark
+            }
+            SideEffect {
+                if (isDark) {
+                    enableEdgeToEdge(
+                        statusBarStyle = SystemBarStyle.dark(0xFF12151B.toInt()),
+                        navigationBarStyle = SystemBarStyle.dark(0xFF1A1E27.toInt())
+                    )
+                } else {
+                    enableEdgeToEdge(
+                        statusBarStyle = SystemBarStyle.light(0xFFF4F7FA.toInt(), 0xFF111822.toInt()),
+                        navigationBarStyle = SystemBarStyle.light(0xFFFFFFFF.toInt(), 0xFF111822.toInt())
+                    )
+                }
+            }
+            KineticCapTheme(themePreference = uiState.settings.themePreference) {
+                KineticCapRootApp(viewModel = vm)
             }
         }
     }
@@ -99,26 +126,58 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun KineticCapRootApp(viewModel: MocapViewModel = viewModel()) {
+    val c = KineticTheme.colors
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val guideSeen = remember {
-        context.getSharedPreferences(GUIDE_PREFS, Context.MODE_PRIVATE).getBoolean(GUIDE_SEEN, false)
-    }
-    var showOpening by rememberSaveable { mutableStateOf(true) }
-    var destination by rememberSaveable {
-        mutableStateOf(if (guideSeen) UiDestination.RECORD else UiDestination.GUIDE)
+
+    val tutorialSeenInitially = remember {
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
+            .getBoolean(PREF_TUTORIAL_SEEN, false)
     }
 
-    fun markGuideSeen() {
-        context.getSharedPreferences(GUIDE_PREFS, Context.MODE_PRIVATE)
+    var showOpening by rememberSaveable { mutableStateOf(true) }
+    var showTutorialOverlay by rememberSaveable { mutableStateOf(!tutorialSeenInitially) }
+    var tutorialStepIndex by rememberSaveable { mutableIntStateOf(0) }
+    var destination by rememberSaveable {
+        mutableStateOf(
+            if (!tutorialSeenInitially) TutorialCatalog.steps.first().opens else UiDestination.RECORD
+        )
+    }
+
+    fun markTutorialCompleted() {
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
             .edit()
-            .putBoolean(GUIDE_SEEN, true)
+            .putBoolean(PREF_TUTORIAL_SEEN, true)
             .apply()
     }
 
-    fun openDestination(next: UiDestination) {
-        if (next != UiDestination.GUIDE) markGuideSeen()
-        destination = next
+    fun jumpToTutorialStep(nextIdx: Int) {
+        val bounded = nextIdx.coerceIn(0, TutorialCatalog.steps.lastIndex)
+        tutorialStepIndex = bounded
+        val targetStep = TutorialCatalog.steps[bounded]
+        destination = targetStep.opens
+        if (targetStep.opens == UiDestination.RECORD) {
+            viewModel.setRigMode(
+                if (targetStep.prefersTwoPhoneMode) CaptureRigMode.TWO_PHONES else CaptureRigMode.SINGLE_PHONE
+            )
+        }
+    }
+
+    fun startInteractiveTour() {
+        showTutorialOverlay = true
+        jumpToTutorialStep(0)
+    }
+
+    fun closeInteractiveTour() {
+        markTutorialCompleted()
+        showTutorialOverlay = false
+    }
+
+    // Navigate automatically when Hub solves a Two-Phone DLT trial
+    LaunchedEffect(uiState.navigateToDestinationSignal) {
+        val target = uiState.navigateToDestinationSignal ?: return@LaunchedEffect
+        destination = target
+        viewModel.consumeNavigationSignal()
     }
 
     val cameraPermLauncher = rememberLauncherForActivityResult(
@@ -149,164 +208,192 @@ fun KineticCapRootApp(viewModel: MocapViewModel = viewModel()) {
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     Box(Modifier.fillMaxSize()) {
-    Scaffold(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(KineticPalette.ObsidianSlate)
-            .windowInsetsPadding(WindowInsets.safeDrawing),
-        containerColor = KineticPalette.ObsidianSlate,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        bottomBar = {
-            if (!isLandscape) {
-                NavigationBar(
-                    containerColor = KineticPalette.GoniometerPanel,
-                    tonalElevation = 0.dp
-                ) {
-                    UiDestination.entries.forEach { dest ->
-                        NavigationBarItem(
-                            selected = destination == dest,
-                            onClick = { openDestination(dest) },
-                            icon = { Icon(DestinationIcons.getValue(dest), contentDescription = dest.label) },
-                            modifier = Modifier.testTag(dest.navTag),
-                            label = { Text(dest.label) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = KineticPalette.ObsidianSlate,
-                                selectedTextColor = KineticPalette.CalibrationChalk,
-                                indicatorColor = KineticPalette.CalibrationChalk,
-                                unselectedIconColor = KineticPalette.MutedSteel,
-                                unselectedTextColor = KineticPalette.MutedSteel
-                            )
-                        )
-                    }
-                }
-            }
-        }
-    ) { innerPadding ->
-        Row(
+        Scaffold(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-        ) {
-            if (isLandscape) {
-                NavigationRail(
-                    containerColor = KineticPalette.GoniometerPanel,
-                    modifier = Modifier.fillMaxHeight()
-                ) {
-                    UiDestination.entries.forEach { dest ->
-                        NavigationRailItem(
-                            selected = destination == dest,
-                            onClick = { openDestination(dest) },
-                            icon = { Icon(DestinationIcons.getValue(dest), contentDescription = dest.label) },
-                            modifier = Modifier.testTag(dest.navTag),
-                            label = { Text(dest.label) },
-                            colors = NavigationRailItemDefaults.colors(
-                                selectedIconColor = KineticPalette.ObsidianSlate,
-                                selectedTextColor = KineticPalette.CalibrationChalk,
-                                indicatorColor = KineticPalette.CalibrationChalk,
-                                unselectedIconColor = KineticPalette.MutedSteel,
-                                unselectedTextColor = KineticPalette.MutedSteel
+                .background(c.canvasBg)
+                .windowInsetsPadding(WindowInsets.safeDrawing),
+            containerColor = c.canvasBg,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            bottomBar = {
+                if (!isLandscape) {
+                    NavigationBar(
+                        containerColor = c.surfacePanel,
+                        tonalElevation = 0.dp,
+                        modifier = Modifier.border(1.dp, c.hairline)
+                    ) {
+                        UiDestination.entries.forEach { dest ->
+                            NavigationBarItem(
+                                selected = destination == dest,
+                                onClick = { destination = dest },
+                                icon = { Icon(DestinationIcons.getValue(dest), contentDescription = dest.label) },
+                                modifier = Modifier.testTag(dest.navTag),
+                                label = { Text(dest.label) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = c.onAccent,
+                                    selectedTextColor = c.inkPrimary,
+                                    indicatorColor = c.sagittalTeal,
+                                    unselectedIconColor = c.inkSecondary,
+                                    unselectedTextColor = c.inkSecondary
+                                )
                             )
-                        )
+                        }
                     }
                 }
             }
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                if (isLandscape) {
+                    NavigationRail(
+                        containerColor = c.surfacePanel,
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .border(1.dp, c.hairline)
+                    ) {
+                        UiDestination.entries.forEach { dest ->
+                            NavigationRailItem(
+                                selected = destination == dest,
+                                onClick = { destination = dest },
+                                icon = { Icon(DestinationIcons.getValue(dest), contentDescription = dest.label) },
+                                modifier = Modifier.testTag(dest.navTag),
+                                label = { Text(dest.label) },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = c.onAccent,
+                                    selectedTextColor = c.inkPrimary,
+                                    indicatorColor = c.sagittalTeal,
+                                    unselectedIconColor = c.inkSecondary,
+                                    unselectedTextColor = c.inkSecondary
+                                )
+                            )
+                        }
+                    }
+                }
 
-            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                when (destination) {
-                    UiDestination.RECORD -> CaptureStudioScreen(
-                        modifier = Modifier.testTag(UiDestination.RECORD.screenTag),
-                        uiState = uiState,
-                        onRequestCameraPermission = { cameraPermLauncher.launch(Manifest.permission.CAMERA) },
-                        onBindPreviewView = { owner, pv -> viewModel.bindCameraPreview(owner, pv) },
-                        onStopCamera = { viewModel.stopCameraPreview(it) },
-                        onSwitchCamera = { viewModel.toggleCameraFacing() },
-                        onSelectModelChoice = { viewModel.selectModelChoice(it) },
-                        onToggleRecording = { viewModel.toggleRecording() },
-                        onSelectPreset = { viewModel.selectMovementPreset(it) },
-                        onLinearZoom = { viewModel.setCameraLinearZoom(it) },
-                        onPinchZoom = { viewModel.pinchCameraZoom(it) }
-                    )
+                Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    if (uiState.settings.tutorialModeEnabled && !showTutorialOverlay) {
+                        TutorialModeContextBanner(
+                            destination = destination,
+                            isTwoPhoneMode = uiState.twoPhone.isTwoPhoneActive,
+                            onLaunchFullTour = { startInteractiveTour() }
+                        )
+                    }
 
-                    UiDestination.SETUP -> CalibrationScreen(
-                        modifier = Modifier.testTag(UiDestination.SETUP.screenTag),
-                        uiState = uiState,
-                        onRequestCameraPermission = { cameraPermLauncher.launch(Manifest.permission.CAMERA) },
-                        onBindPreviewView = { owner, pv -> viewModel.bindCameraPreview(owner, pv) },
-                        onStopCamera = { viewModel.stopCameraPreview(it) },
-                        onUpdateAnthropometrics = { h, m -> viewModel.updateSubjectAnthropometrics(h, m) },
-                        onRunNeutralCalibration = { viewModel.runGuidedNeutralCalibration() },
-                        onPinchZoom = { viewModel.pinchCameraZoom(it) }
-                    )
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        when (destination) {
+                            UiDestination.RECORD -> CaptureStudioScreen(
+                                uiState = uiState,
+                                onRequestCameraPermission = { cameraPermLauncher.launch(Manifest.permission.CAMERA) },
+                                onBindPreviewView = { owner, pv -> viewModel.bindCameraPreview(owner, pv) },
+                                onStopCamera = { viewModel.stopCameraPreview(it) },
+                                onSwitchCamera = { viewModel.toggleCameraFacing() },
+                                onSelectModelChoice = { viewModel.selectModelChoice(it) },
+                                onToggleRecording = { viewModel.toggleRecording() },
+                                onSelectPreset = { viewModel.selectMovementPreset(it) },
+                                onLinearZoom = { viewModel.setCameraLinearZoom(it) },
+                                onPinchZoom = { viewModel.pinchCameraZoom(it) },
+                                onSelectRigMode = { viewModel.setRigMode(it) },
+                                onStartHub = { viewModel.startTwoPhoneHub() },
+                                onStartGuestScan = { viewModel.startTwoPhoneGuestScan() },
+                                onSubmitGuestUuid = { viewModel.submitGuestPasteUuid(it) },
+                                onResetTwoPhone = { viewModel.disconnectTwoPhoneRig() },
+                                onCycleTheme = { viewModel.cycleThemePreference() },
+                                onOpenTutorial = { startInteractiveTour() },
+                                modifier = Modifier.testTag(UiDestination.RECORD.screenTag)
+                            )
 
-                    UiDestination.SESSIONS -> SessionsAndExportScreen(
-                        modifier = Modifier.testTag(UiDestination.SESSIONS.screenTag),
-                        uiState = uiState,
-                        onSelectSession = { viewModel.selectSession(it) },
-                        onDeleteSession = { viewModel.deleteSession(it) },
-                        onTogglePlayback = { viewModel.togglePlayback() },
-                        onScrubFrame = { viewModel.scrubPlaybackFrame(it) },
-                        onExportSession = { session, format ->
-                            viewModel.exportSession(session, format) { shareIntent ->
-                                runCatching {
-                                    context.startActivity(Intent.createChooser(shareIntent, "Share ${format.label}"))
-                                }
-                            }
-                        },
-                        onProcessViaBackend = { session ->
-                            viewModel.processSessionOnBackend(session) { shareIntent ->
-                                runCatching {
-                                    context.startActivity(Intent.createChooser(shareIntent, "Share server TRC"))
-                                }
+                            UiDestination.SETUP -> CalibrationScreen(
+                                uiState = uiState,
+                                onRequestCameraPermission = { cameraPermLauncher.launch(Manifest.permission.CAMERA) },
+                                onBindPreviewView = { owner, pv -> viewModel.bindCameraPreview(owner, pv) },
+                                onStopCamera = { viewModel.stopCameraPreview(it) },
+                                onUpdateAnthropometrics = { h, m -> viewModel.updateSubjectAnthropometrics(h, m) },
+                                onRunNeutralCalibration = { viewModel.runGuidedNeutralCalibration() },
+                                onPinchZoom = { viewModel.pinchCameraZoom(it) },
+                                onOpenTutorial = { startInteractiveTour() },
+                                modifier = Modifier.testTag(UiDestination.SETUP.screenTag)
+                            )
+
+                            UiDestination.SESSIONS -> SessionsAndExportScreen(
+                                uiState = uiState,
+                                onSelectSession = { viewModel.selectSession(it) },
+                                onDeleteSession = { viewModel.deleteSession(it) },
+                                onTogglePlayback = { viewModel.togglePlayback() },
+                                onScrubFrame = { viewModel.scrubPlaybackFrame(it) },
+                                onExportSession = { session, format ->
+                                    viewModel.exportSession(session, format) { shareIntent ->
+                                        runCatching {
+                                            context.startActivity(Intent.createChooser(shareIntent, "Share ${format.label}"))
+                                        }
+                                    }
+                                },
+                                onProcessViaBackend = { session ->
+                                    viewModel.processSessionOnBackend(session) { shareIntent ->
+                                        runCatching {
+                                            context.startActivity(Intent.createChooser(shareIntent, "Share server TRC"))
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.testTag(UiDestination.SESSIONS.screenTag)
+                            )
+
+                            UiDestination.SETTINGS -> SettingsScreen(
+                                uiState = uiState,
+                                onUpdateSettings = { viewModel.updateSettings(it) },
+                                onUpdateAnthropometrics = { h, m -> viewModel.updateSubjectAnthropometrics(h, m) },
+                                onPickOnnxModelFile = { onnxPickerLauncher.launch(arrayOf("*/*")) },
+                                onStartInteractiveTutorial = { startInteractiveTour() },
+                                onCreateAccount = { email, password -> viewModel.createAccount(email, password) },
+                                onSignIn = { email, password -> viewModel.signIn(email, password) },
+                                onSignOut = { viewModel.signOut() },
+                                modifier = Modifier.testTag(UiDestination.SETTINGS.screenTag)
+                            )
+                        }
+
+                        // Interactive OpenCap tutorial coach overlay (sits inside content area so nav bar stays free)
+                        if (showTutorialOverlay && !showOpening) {
+                            MocapTutorialOverlay(
+                                stepIndex = tutorialStepIndex,
+                                onStepChange = { jumpToTutorialStep(it) },
+                                onDismiss = { closeInteractiveTour() },
+                                modifier = Modifier.align(Alignment.BottomCenter)
+                            )
+                        }
+
+                        // Dismissible status feedback banner
+                        uiState.statusBannerMessage?.let { msg ->
+                            Row(
+                                modifier = Modifier
+                                    .align(if (showTutorialOverlay) Alignment.TopCenter else Alignment.BottomCenter)
+                                    .padding(14.dp)
+                                    .fillMaxWidth()
+                                    .background(c.surfacePanel, RoundedCornerShape(10.dp))
+                                    .border(1.dp, c.sagittalTeal, RoundedCornerShape(10.dp))
+                                    .clickable { viewModel.dismissBanner() }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = msg,
+                                    color = c.inkPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "Dismiss",
+                                    color = c.sagittalTeal,
+                                    modifier = Modifier.padding(start = 12.dp)
+                                )
                             }
                         }
-                    )
-
-                    UiDestination.GUIDE -> GuideScreen(
-                        onOpen = { openDestination(it) }
-                    )
-
-                    UiDestination.SETTINGS -> SettingsScreen(
-                        modifier = Modifier.testTag(UiDestination.SETTINGS.screenTag),
-                        uiState = uiState,
-                        onUpdateSettings = { viewModel.updateSettings(it) },
-                        onUpdateAnthropometrics = { h, m -> viewModel.updateSubjectAnthropometrics(h, m) },
-                        onPickOnnxModelFile = { onnxPickerLauncher.launch(arrayOf("*/*")) },
-                        onCreateAccount = { email, password -> viewModel.createAccount(email, password) },
-                        onSignIn = { email, password -> viewModel.signIn(email, password) },
-                        onSignOut = { viewModel.signOut() }
-                    )
-                }
-
-                // Dismissible status feedback banner
-                uiState.statusBannerMessage?.let { msg ->
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(14.dp)
-                            .fillMaxWidth()
-                            .background(KineticPalette.ElevatedInstrument, RoundedCornerShape(8.dp))
-                            .border(1.dp, KineticPalette.SagittalTeal, RoundedCornerShape(8.dp))
-                            .clickable { viewModel.dismissBanner() }
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = msg,
-                            color = KineticPalette.CalibrationChalk,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            text = "Dismiss",
-                            color = KineticPalette.SagittalTeal,
-                            modifier = Modifier.padding(start = 12.dp)
-                        )
                     }
                 }
-
             }
         }
-    }
+
         if (showOpening) {
             OpeningRing(onFinished = { showOpening = false })
         }
