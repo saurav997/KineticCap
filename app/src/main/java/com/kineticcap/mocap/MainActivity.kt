@@ -270,7 +270,10 @@ fun KineticCapRootApp(viewModel: MocapViewModel = viewModel()) {
                         uiState = uiState,
                         onUpdateSettings = { viewModel.updateSettings(it) },
                         onUpdateAnthropometrics = { h, m -> viewModel.updateSubjectAnthropometrics(h, m) },
-                        onPickOnnxModelFile = { onnxPickerLauncher.launch(arrayOf("*/*")) }
+                        onPickOnnxModelFile = { onnxPickerLauncher.launch(arrayOf("*/*")) },
+                        onCreateAccount = { email, password -> viewModel.createAccount(email, password) },
+                        onSignIn = { email, password -> viewModel.signIn(email, password) },
+                        onSignOut = { viewModel.signOut() }
                     )
                 }
 
