@@ -1,85 +1,102 @@
-# KineticCap — Open-Source Android Markerless Motion Capture
+# KineticCap
 
-**KineticCap** is an open-source, privacy-first Android application delivering **OpenCap-compatible 3D markerless kinematics**, **ISB/Grood-Suntay joint angles**, **43-marker anatomical synthesis (`LaiUhlrich2022`)**, and **OpenSim exports (`.trc`, `.mot`, `.bvh`, `.json`)** directly on-device, paired with an optional self-hosted Python **FastAPI / Pose2Sim / DLT** server.
+KineticCap is an open-source Android app for markerless motion capture. A person stands in frame, the phone estimates a 3D pose on the device, and the screen draws a joint armature over the body with a live knee number.
 
----
+## Technology Stack
 
-## System Architecture
+- Kotlin and Jetpack Compose, `minSdk` 26, Java 17
+- CameraX 1.4.1 with Camera2 intrinsics
+- MediaPipe Tasks Vision 0.10.21
+- ONNX Runtime Android 1.32.0
+- Optional local Python service in `backend/`
 
-```mermaid
-flowchart LR
-    subgraph Android["Android On-Device Pipeline (Kotlin + Jetpack Compose)"]
-        CAM["Camera2 Keep-Only-Latest\nYUV_420_888 + AE [30,30] Lock"] --> YUV["Zero-GC Fixed-Point\n2x Upright RGB Kernel"]
-        IMU["Hardware Gravity IMU\n+ Camera2 Focal Intrinsics"] --> GRAV["GravityAligner\nOpenSim +X Ant / +Y Up / +Z Right"]
-        YUV --> ONNX["ONNX Runtime 1.32 Engine\nRTMPose-m (NNAPI / XNNPACK)\n+ Twin Fallback"]
-        ONNX --> GRAV
-        GRAV --> EURO["Confidence-Adaptive\n1€ Temporal Smoother"]
-        EURO --> ISB["ISB / Grood-Suntay\nJointAngleCalculator + Harrington HJC"]
-        EURO --> AUG["OpenCapMarkerAugmenter43\n43 Anatomical Markers (LaiUhlrich2022)"]
-        ISB --> UI["Compose Capture Studio\nAnatomical Goniometer Arcs\nPortrait & Landscape"]
-        AUG --> EXP["Zero-Lag 4th-Order Butterworth\nTRC / MOT / BVH / JSON Exporters"]
-        THERM["PowerManager Thermal Guard"] -.->|Adaptive Skip| ONNX
-    end
+## Project Architecture
 
-    subgraph Desktop["Optional Offline Server (Python FastAPI / NumPy)"]
-        EXP -.->|Explicit User Upload| API["FastAPI / Standalone Server\nDLT SVD Multi-Camera Triangulation\nVelocity Cross-Correlation Sync\nOpenSim / Pose2Sim CLI Bridge"]
-    end
+The phone captures video, runs a pose model, smooths landmarks, and computes joint angles. Record shows the camera with the armature. Setup stores height, mass, and a neutral stance. Sessions keeps trials and writes export files. Guide explains the gestures. Settings chooses the model, the delegate, and the capture size. An optional Python process can accept a posted session for multi-view math. It does not replace the on-device path.
+
+## Getting Started
+
+Install Temurin 17 and an Android SDK that can build `compileSdk` 37. From the repo root:
+
+```bat
+gradlew.bat :app:assembleDebug
 ```
 
----
+The debug APK is `app/build/outputs/apk/debug/app-debug.apk`. Python checks, when you want the optional server covered, are:
 
-## Key Capabilities
-
-- **Low-Latency Live Anatomical Goniometer Overlay:** Sub-pixel `ViewportCoordinateMapper` across Portrait and Landscape orientations, bilateral color-coded bones (`#19B3A6` Right Teal, `#F08C3A` Left Amber), live angular sector arcs at knees, hips, and elbows, and Center-of-Mass plumb projection.
-- **On-Device Neural Inference + Hardware Acceleration:** `com.microsoft.onnxruntime:onnxruntime-android:1.32.0` supporting `RTMPose-m` (SimCC dual-axis logits) and COCO-17/BlazePose-33 keypoint models via Android **NNAPI (NPU/DSP/GPU)** with multi-threaded **CPU XNNPACK** fallback.
-- **Zero-Prop Calibration:** Extracts physical lens focal length & sensor dimensions via `CameraCharacteristics`, levels camera pitch/roll continuously via `Sensor.TYPE_GRAVITY`, and scales skeletal segments to subject height (`cm`) and mass (`kg`) via a guided 3-second neutral pose capture.
-- **OpenCap 43-Marker & OpenSim Exports:**
-  - **`.trc`** — Motion Analysis / OpenSim v4 format with all 43 `LaiUhlrich2022` anatomical markers (`C7`, `r.ASIS`, `L.ASIS`, `r.PSIS`, `L.PSIS`, `V.Sacral`, medial/lateral epicondyles & malleoli, 3-marker thigh & shank clusters, `Sternum`).
-  - **`.mot`** — OpenSim `Coordinates` (`inDegrees=yes`, 25 rotational + pelvic translation DOFs).
-  - **`.bvh`** — Zero-lag Butterworth-smoothed 57-channel ZXY Euler Biovision Hierarchy for Blender, Unity, and MotionBuilder.
-  - **`.csv`** — Clinical time-series table of bilateral ISB angles, dynamic valgus, Center of Mass, and symmetry for Excel, MATLAB, Python, and R.
-  - **`.json`** — Self-describing v2.0 archive with lossless round-trip decoding.
-- **Multi-Camera Offline Server (`backend/`):** Confidence-weighted SVD Direct Linear Transformation with positive-depth cheirality checks (`triangulate_point_dlt`), full-overlap velocity cross-correlation stream synchronization (`synchronize_streams`), zero-lag 4th-order Butterworth smoothing, and 1-tap `POST /api/v1/process-monocular` upload from the **Sessions** screen.
-
----
-
-## Quick Start
-
-### 1. Build & Test Android App
-```powershell
-# Optional: mirror cached Gradle dependencies for offline builds
-powershell -ExecutionPolicy Bypass -File .\scripts\setup_local_m2.ps1
-
-# Run unit tests & assemble signed debug APK
-.\gradlew.bat testDebugUnitTest assembleDebug
-```
-Output APK: `app/build/outputs/apk/debug/app-debug.apk`
-
-### 2. Stage Optional Pretrained ONNX / MediaPipe Weights
-Large model binaries are excluded from Git per `.gitignore`. Run:
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\download_models.ps1
-```
-Or import any `.onnx` RTMPose/MoveNet model directly inside the app under **Settings → Import local .onnx pose model**.
-
-### 3. Run Optional Offline Biomechanics Backend
-```powershell
+```bat
 python -m unittest discover -s backend/tests -v
-python backend/server.py --port 8000
-# Or with FastAPI + Uvicorn:
-# uvicorn backend.server:app --host 0.0.0.0 --port 8000
 ```
 
-### 4. Real-Device USB Validation Protocol
-Connect an Android phone with **USB Debugging** enabled and run:
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\run_device_validation.ps1
+## Project Structure
+
+- `app/src/main/java/com/kineticcap/mocap/` — Android app
+- `app/src/main/java/com/kineticcap/mocap/ui/` — Record, Setup, Sessions, Guide, Settings
+- `app/src/main/java/com/kineticcap/mocap/export/` — `.trc`, `.mot`, `.bvh`, `.csv`, and `.json`
+- `backend/` — optional local Python processing server
+- `docs/readme/` — generated pictures of the app in use
+- `.cursor/skills/wayfinder/SKILL.md` — local change log plus this README
+
+## Key Features
+
+The five stops are Record, Setup, Sessions, Guide, and Settings.
+
+Record is a live pose view. A joint armature overlay paints the right limb teal `#19B3A6` and the left limb amber `#F08C3A`, with goniometer arcs at the joints and the knee as the large number. Pose choices are MediaPipe Lite, MediaPipe Full, MediaPipe Heavy (falls back to Full when the Heavy asset is not staged), RTMPose-m via ONNX, and the kinematic reference twin.
+
+The front camera and the back camera each open at the widest field of view that facing can make. Pinch zooms the preview. The Record slider runs from Wide to a closer view.
+
+Setup asks for height and mass, then a neutral pose so later angles start near zero.
+
+Sessions exports a trial as `.trc`, `.mot`, `.bvh`, `.csv`, and `.json`.
+
+An optional local Python processing server can take a session for offline multi-view work.
+
+The in-app guide lists the gestures and grows when a feature ships (`TutorialCatalog`, workflow `update-tutorial`).
+
+The opening plays on every launch. The ring eases down and the name walks into the spot it left.
+
+![A person squatting while Record draws a teal and amber joint armature](docs/readme/record.jpg)
+
+![A person using Setup, with height, mass, and a standing preview](docs/readme/setup.jpg)
+
+![A person reviewing Sessions, with a squat replay and a knee waveform](docs/readme/sessions.jpg)
+
+![A person reading the Guide](docs/readme/guide.jpg)
+
+![A person changing Settings](docs/readme/settings.jpg)
+
+## Development Workflow
+
+Work on `master`. Log meaningful changes with the Wayfinder skill in this repo. That invocation updates `.wayfinder/log.md` and this README in the same pass. Do not tag `v1.0.0-mvp` until a tablet run of `RealDevicePipelineInstrumentationTest` is green. Push only when asked. The GitHub account for this project is `saurav997`.
+
+## Coding Standards
+
+Kotlin stays in the package layout above. User-facing copy is sentence case. Teal and amber are limb colors, not chrome. A new screen is a `UiDestination` and needs a guide step.
+
+## Testing
+
+JVM tests live in `app/src/test`. `TutorialCatalogTest` checks that every stop has a guide step. `CameraZoomMathTest` checks pinch limits. `ReadmeAndWayfinderSkillTest` checks this file and the Wayfinder skill. `UiTreeWalkTest` is the on-device walk of the five stops. Python tests live in `backend/tests`.
+
+```bat
+gradlew.bat :app:testDebugUnitTest --tests com.kineticcap.mocap.ReadmeAndWayfinderSkillTest
 ```
 
----
+## Contributing
 
-## Documentation
-- [Living Specification (`Android_OpenCap_Spec.md`)](Android_OpenCap_Spec.md)
-- [Science Researcher & Biomechanics Report (`docs/SCIENCE_RESEARCH_REPORT.md`)](docs/SCIENCE_RESEARCH_REPORT.md)
-- [Camera, GPU/NPU & Thermal Optimization Report (`docs/OPTIMIZATION_AND_PROFILING.md`)](docs/OPTIMIZATION_AND_PROFILING.md)
-- [Wayfinder Local Change Log (`.wayfinder/log.md`)](.wayfinder/log.md)
+Match the surrounding Kotlin. Add a guide step for a new user-facing feature by running the `update-tutorial` workflow with `args.feature`. Keep the README phrases in Key Features true when behavior changes.
+
+## License
+
+This repository does not yet contain a LICENSE file. Treat the license as unset until one is added.
+
+## Not finished
+
+These are not shipped:
+
+- trained marker augmenter
+- real OpenSim scale and IK
+- session video
+
+## Wayfinder notes
+
+- 2026-12-02: README lists the shipped studio, generated pictures of a person using it, and the unfinished items above. Every Wayfinder invocation now updates this file in the same pass as `.wayfinder/log.md`.

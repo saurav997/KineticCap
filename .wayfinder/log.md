@@ -196,5 +196,20 @@
 
 **Next:** Push `master` only if asked. Re-run `UiTreeWalkTest` and `RealDevicePipelineInstrumentationTest` on the tablet before any tag.
 
+## 2026-12-02 02:40 — README pictures and a Wayfinder rule that updates it
+
+**Agent:** Orchestrator
+**Type:** docs
+**Summary:** Rewrote the README from the shipped feature list and required every Wayfinder invocation to update that README with the log.
+
+**Details:**
+- README sections follow `readme-blueprint-generator` (github/awesome-copilot, 9.8K installs). This repo has no `.github/copilot` docs, so the sections were filled from source.
+- Generated pictures live in `docs/readme/`: Record with a teal and amber armature, plus Setup, Sessions, Guide, and Settings.
+- `.cursor/skills/wayfinder/SKILL.md` now says every invocation updates `README.md` in the same pass as `.wayfinder/log.md`.
+- Unfinished, and described as unfinished: trained marker augmenter, real OpenSim scale and IK, session video.
+
+**Next:** Keep the README note in the same edit as the next log entry. Do not push unless asked.
+
+
 
 
