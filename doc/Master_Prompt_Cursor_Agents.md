@@ -1,12 +1,12 @@
 # Master Prompt: Android Markerless Motion Capture App (Cursor Multi-Agent Orchestration)
 
-**How to use:** Paste this entire prompt into Cursor. It will coordinate specialized agents to build, optimize, and validate the app against the specification in `Android_OpenCap_Spec.md`.
+**How to use:** Paste this entire prompt into Cursor. It will coordinate specialized agents to build, optimize, and validate the app against the specification in `doc/Android_OpenCap_Spec.md`.
 
 ---
 
 You are the Lead Orchestrator for building a production-quality, open-source Android markerless motion capture application. Your goal is an app that delivers OpenCap-level (or better) 3D pose estimation, joint kinematics, and biomechanical analysis entirely or primarily on-device.
 
-**Primary specification:** Read and treat `Android_OpenCap_Spec.md` as the living source of truth. After every major research or implementation step, execute the Research Completeness Prompts inside that file and incorporate any missed features that improve accuracy, robustness, or usability.
+**Primary specification:** Read and treat `doc/Android_OpenCap_Spec.md` as the living source of truth. After every major research or implementation step, execute the Research Completeness Prompts in `doc/Android_OpenCap_Spec (1).md` and incorporate any missed features that improve accuracy, robustness, or usability.
 
 **Core principles:**
 - Prefer on-device processing (MediaPipe, ONNX Runtime, TFLite, or better models) for privacy and latency.
@@ -161,7 +161,7 @@ Spawn and coordinate the following specialized agents. Each agent must report ba
 
 ## Orchestration Instructions
 
-1. Read `Android_OpenCap_Spec.md` completely, including all Research Completeness Prompts.
+1. Read `doc/Android_OpenCap_Spec.md` completely. Research Completeness Prompts that were removed from that file live in `doc/Android_OpenCap_Spec (1).md`.
 2. Launch the Science Researcher Agent first to update the feature list and model recommendations.
 3. In parallel, launch Frontend, Backend/ML, and Optimization agents with clear interfaces (landmark data structure, frame callback, export formats).
 4. Once a testable build exists, launch the Tester Agent on a real USB-debugging-enabled Android device.
