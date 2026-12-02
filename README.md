@@ -4,9 +4,9 @@ KineticCap is an open-source Android studio for markerless motion capture and 3D
 
 ## Technology Stack
 
-- Kotlin and Jetpack Compose, `minSdk` 26, Java 17 (`Daylight lab` bright mode, `Night studio` dark mode, and `Match device`)
-- CameraX 1.4.1 with Camera2 physical lens intrinsics & widest-FOV zoom lock
-- MediaPipe Tasks Vision 0.10.21 (`Lite`, `Full`, and `Heavy` fallback)
+- Kotlin and Jetpack Compose, `minSdk` 26 / `compileSdk` 37, Java 17 (`Daylight lab` bright mode, `Night studio` dark mode, and `Match device`, with 16 KB uncompressed JNI packaging for Android 16+)
+- CameraX 1.5.3 with Camera2 physical lens intrinsics, hardware-validated AF/AE interop, tiered selector fallback, & widest-FOV zoom lock
+- MediaPipe Tasks Vision 0.10.35 (`Lite`, `Full`, and `Heavy` fallback — 16 KB ELF page-size aligned)
 - ONNX Runtime Android 1.32.0 (`RTMPose-m` SimCC + NNAPI / XNNPACK)
 - On-device Two-Phone DLT 3D Solver (`com.kineticcap.mocap.multiview` — ZXing QR pairing, `_kineticcap._tcp` DNS-SD, `KC2V` binary transport, 6-Hz Butterworth sub-frame velocity sync, 8-point Essential Matrix, and 4×4 Jacobi SVD)
 - Offline-first Room + WorkManager + Firebase Auth/Firestore sync (`com.kineticcap.mocap.data.sync`)
@@ -105,6 +105,8 @@ These are not finished and are not shipped:
 - 2026-12-02 02:40 — README pictures and a Wayfinder rule that updates it. Rewrote the README from the shipped feature list and required every Wayfinder invocation to update that README with the log.
 - 2026-12-02 03:20 — Email accounts sync through an offline outbox. Room is the local copy. Firebase skills and android-battery-optimizer were not on the quality bar, so the local Wayfinder logger and the repo workflow runner were used. The six roles continued their predecessors and were told to read the latest Wayfinder entries first.
 - 2026-12-02 03:30 — Existing session files are copied into Room once, and a signed-in phone applies the account's Firestore snapshot into Room and the session list. The same six roles continue their predecessors and still read the latest Wayfinder entries first.
-- 2026-12-02 04:24 — Fixed RTMPose-m SimCC peak-confidence gating in `OnnxRtmPoseEngine` and verified all 31 JVM tests, 4 Python backend tests, and all 4 physical-device instrumentation tests passing on Samsung `SM_X406B`.
-- 2026-12-02 05:05 — Implemented on-device two-phone QR + DNS-SD DLT 3D triangulation (`doc/triangulation_spec.md`), revamped the entire UI with Daylight lab (bright) and Night studio (dark) themes plus interactive OpenCap tutorial overlays replacing the static Guide tab, and wired immediate Room-to-Firebase outbox draining.
-- 2026-12-02 10:56 — Fixed rear-camera CameraX binding and `PreviewView` rebind races on Samsung `SM_X406B`, added a one-tap `"Use live camera"` viewport banner when Reference Twin is active, and enabled 16 KB uncompressed JNI packaging (`CameraX 1.5.3`, `MediaPipe 0.10.35`) to eliminate Android 16's 16 KB ELF compatibility dialog.
+- 2026-12-02 04:05 — Two-phone triangulation spec authored in `docs/MULTICAMERA_ANDROID_SPEC.md` before capture code changes.
+- 2026-12-02 04:24 — Fixed RTMPose-m SimCC peak-confidence gating in `OnnxRtmPoseEngine` (`9e67b71`) and verified all 31 JVM tests, 4 Python backend tests, and all 4 physical-device instrumentation tests passing on Samsung `SM_X406B`.
+- 2026-12-02 04:40 — Finalized QR trial ID and on-device 4×4 SVD DLT triangulation contract in `doc/triangulation_spec.md` and consolidated engineering markdown into `doc/`.
+- 2026-12-02 05:05 — Implemented on-device two-phone QR + DNS-SD DLT 3D triangulation (`2840590`), wired immediate Room-to-Firebase outbox draining (`0f262b8`), and revamped the entire UI (`304e887`, `10d470a`) with Daylight lab (bright) and Night studio (dark) themes plus interactive OpenCap tutorial overlays replacing the static Guide tab.
+- 2026-12-02 10:56 — Fixed rear-camera CameraX binding and `PreviewView` rebind races on Samsung `SM_X406B` (`bff5fb6`), added a one-tap `"Use live camera"` viewport banner when Reference Twin is active, and enabled 16 KB uncompressed JNI packaging (`CameraX 1.5.3`, `MediaPipe 0.10.35`) to eliminate Android 16's 16 KB ELF compatibility dialog.
