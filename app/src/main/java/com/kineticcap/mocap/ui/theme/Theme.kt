@@ -11,18 +11,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
 /**
- * Optical biomechanics instrument token palette:
- * Grounded in motion-capture lab calibration plates, medical goniometers,
- * and colorblind-safe bilateral limb conventions (Sagittal Teal Right vs Contralateral Amber Left).
+ * Night-gym palette. The room stays quiet. Teal and amber appear only on the
+ * right and left limbs, the way a coach marks two sides of a body.
+ * The one loud object is the joint number, set in serif.
  */
 object KineticPalette {
-    val ObsidianSlate = Color(0xFF10161D)
-    val GoniometerPanel = Color(0xFF18222D)
-    val ElevatedInstrument = Color(0xFF1F2C3A)
-    val PanelHairline = Color(0xFF28384A)
+    val ObsidianSlate = Color(0xFF14161C)
+    val GoniometerPanel = Color(0xFF1C1F27)
+    val ElevatedInstrument = Color(0xFF262A33)
+    val PanelHairline = Color(0xFF2C303A)
 
-    val CalibrationChalk = Color(0xFFEDF2F7)
-    val MutedSteel = Color(0xFF93A8BD)
+    val CalibrationChalk = Color(0xFFF3F1EC)
+    val MutedSteel = Color(0xFFA7A39A)
 
     // Colorblind-safe bilateral pair: Clinical Cyan-Teal (Right) & Optical Amber (Left)
     val SagittalTeal = Color(0xFF19B3A6)
@@ -55,18 +55,31 @@ private val InstrumentColorScheme = darkColorScheme(
 val TabularTelemetryStyle = TextStyle(
     fontFamily = FontFamily.SansSerif,
     fontFeatureSettings = "tnum",
-    fontWeight = FontWeight.SemiBold,
+    fontWeight = FontWeight.Medium,
+    color = KineticPalette.CalibrationChalk
+)
+
+val AngleHeroStyle = TextStyle(
+    fontFamily = FontFamily.Serif,
+    fontWeight = FontWeight.Medium,
+    fontSize = 64.sp,
+    lineHeight = 68.sp,
+    letterSpacing = (-1.4).sp,
+    fontFeatureSettings = "tnum",
+    color = KineticPalette.CalibrationChalk
+)
+
+val QuietTitleStyle = TextStyle(
+    fontFamily = FontFamily.Serif,
+    fontWeight = FontWeight.Medium,
+    fontSize = 28.sp,
+    lineHeight = 34.sp,
+    letterSpacing = (-0.4).sp,
     color = KineticPalette.CalibrationChalk
 )
 
 private val InstrumentTypography = Typography(
-    headlineSmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 21.sp,
-        lineHeight = 27.sp,
-        letterSpacing = (-0.2).sp
-    ),
+    headlineSmall = QuietTitleStyle,
     titleMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,

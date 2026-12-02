@@ -39,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -75,7 +76,7 @@ fun SessionsAndExportScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text(
-            text = "Session playback & OpenSim export",
+            text = "Sessions",
             style = MaterialTheme.typography.headlineSmall,
             color = KineticPalette.CalibrationChalk
         )
@@ -90,7 +91,7 @@ fun SessionsAndExportScreen(
                     .padding(20.dp)
             ) {
                 Text(
-                    text = "No recorded sessions yet. Open Capture and record a movement trial to inspect joint waveforms and export TRC, MOT, BVH, CSV, or JSON files.",
+                    text = "Nothing saved yet. Record a movement and it will show up here.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = KineticPalette.MutedSteel
                 )
@@ -172,17 +173,18 @@ fun SessionsAndExportScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(220.dp)
-                        .background(KineticPalette.ObsidianSlate, RoundedCornerShape(8.dp))
-                        .border(1.dp, KineticPalette.PanelHairline, RoundedCornerShape(8.dp))
+                        .height(320.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .clipToBounds()
+                        .background(KineticPalette.ObsidianSlate, RoundedCornerShape(16.dp))
                 ) {
                     PoseGoniometerCanvas(
                         poseFrame = currentFrame,
                         sourceWidth = activeSession.frameWidth.coerceAtLeast(1),
                         sourceHeight = activeSession.frameHeight.coerceAtLeast(1),
-                        showGoniometerArcs = true,
-                        show43Markers = uiState.settings.show43DenseMarkers,
-                        showBackdropGrid = true,
+                        showGoniometerArcs = false,
+                        show43Markers = false,
+                        showBackdropGrid = false,
                         modifier = Modifier.fillMaxSize()
                     )
 

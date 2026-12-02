@@ -57,7 +57,7 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text(
-            text = "Pipeline & hardware settings",
+            text = "Settings",
             style = MaterialTheme.typography.headlineSmall,
             color = KineticPalette.CalibrationChalk
         )
