@@ -132,3 +132,69 @@
 - No `v1.0.0-mvp` tag.
 
 **Next:** Reconnect the tablet and run the instrumentation tests before tagging.
+
+## 2026-12-02 01:12 — Calm capture UI, guide, icon, and opening ring
+
+**Agent:** Frontend
+**Type:** feat
+**Summary:** Rebuilt the chrome around one joint number and a short guide, and added a launcher icon plus a single opening ring.
+
+**Details:**
+- Night palette `#14161C` / paper `#F3F1EC`. Teal and amber stay on the right and left limbs only. The knee angle is a serif hero. Record is one circle.
+- New stops: Guide (`TutorialCatalog`, revision 1) and an opening ring that skips when animator duration scale is 0. Splash uses `Theme.SplashScreen` and `ic_splash_ring`.
+- Adaptive icon: `mipmap-anydpi-v26/ic_launcher.xml`.
+- Tabs are Record, Setup, Sessions, Guide, Settings. `UiTreeWalkTest` clicks each tag. `TutorialCatalogTest` passed on the JVM.
+- Workflow `.grok/workflows/update-tutorial.rhai` is the path for adding a guide step after a feature. Smoke check passed on the canned path only.
+- `assembleDebug` succeeded. On `SM_X406B`, `UiTreeWalkTest` passed. Screenshots of Guide, Record, Setup, and Settings were reviewed. The session figure is clipped to its card in a follow-up build; the tablet disconnected before that screen was photographed again.
+- Skill search favored generic Material kits. This pass followed the frontend-design brief and Whoop’s quiet layout instead of installing one.
+
+**Next:** Reconnect `SM_X406B` and run `UiTreeWalkTest`, then look at each screen.
+
+## 2026-12-02 01:52 — Widest camera zoom and an armature title
+
+**Agent:** Frontend
+**Type:** feat
+**Summary:** Both cameras open at the widest field of view they can make, and the name walks in as joints on a bone.
+
+**Details:**
+- `CameraPoseController` picks the shortest focal length for the facing, then sets linear zoom to 0. Pinch scales the ratio inside min and max. The Record slider runs from Wide to a closer view.
+- Guide step `zoom` added. `TutorialCatalog.revision` is 2. `CameraZoomMathTest` and `TutorialCatalogTest` passed.
+- Opening draws KineticCap letter by letter, linked by a bone, and covers the navigation. Reduced motion shows the settled word.
+- Motion-title skills found online are for video and 3D, not Compose, so the opening stays in the app.
+- On `SM_X406B` the Record screen showed "Widest view" with the slider at the wide end. A mid-walk frame showed the first letter before the splash had fully handed off.
+
+**Next:** Pinch and the slider on the front camera the next time the tablet is in hand. Hold the version tag.
+
+## 2026-12-02 01:57 — Opening: ring drops, name takes its place
+
+**Agent:** Frontend
+**Type:** feat
+**Summary:** The opening ring now holds the splash position, eases downward, and the name walks into the spot it left.
+
+**Details:**
+- The sequence plays on every launch. The old `opening_played` skip is gone, which is why later launches showed only the splash icon.
+- On `SM_X406B`, one frame shows the ring alone in the center. The next shows KineticCap in that same place and the ring below it.
+
+**Next:** Leave the opening as this two-beat move unless the drop distance needs a tweak on a phone.
+
+## 2026-12-02 02:10 — Handoff after the calm studio, zoom, and opening
+
+**Agent:** Orchestrator
+**Type:** feat
+**Summary:** Split the uncommitted studio work into five commits and left this log as the takeover note. `master` is ahead of `origin/master` and has not been pushed.
+
+**Details:**
+- Remote: `https://github.com/saurav997/KineticCap.git`. `gh` account and `git config user.name` are `saurav997`. No `v1.0.0-mvp` tag. Do not tag until a fresh device pass of `RealDevicePipelineInstrumentationTest`.
+- New commits, oldest first: `b6e38ea` quiet chrome, `75fb104` widest zoom, `ae902ed` guide plus dropping title, `5d50e9c` `update-tutorial` workflow, `fd3104e` tablet screenshots. This handoff commit follows them.
+- App: `com.kineticcap.mocap`. Tabs are Record, Setup, Sessions, Guide, Settings (`UiDestination`). Palette is night `#14161C` and paper `#F3F1EC`. Teal is the right limb, amber is the left. The hero number is the knee.
+- Opening, every launch: splash ring holds center, eases down, KineticCap walks into the vacated spot (`OpeningRing.kt`). Reduced motion shows the settled name. Do not restore the `opening_played` skip.
+- Zoom: `CameraPoseController` picks the shortest focal length for the facing and sets linear zoom to 0. Pinch on Record and Setup. Wide slider on Record. `CameraZoomMathTest` passed. Front-camera pinch was not photographed.
+- Guide: `TutorialCatalog` revision 2, including step `zoom`. New user-facing features go through `.grok/workflows/update-tutorial.rhai` with `args.feature`. `TutorialCatalogTest` passed. `UiTreeWalkTest` passed earlier on `SM_X406B` (`R5GL70YS0LX`) before the opening rewrite.
+- Host evidence still standing from earlier the same day: JVM `testDebugUnitTest` 19 tests, Python unittest 4 tests. Those were not re-run after the opening rewrite.
+- Left untracked on purpose: `build_log.txt`, `deps.txt`.
+- Still open: trained marker augmenter, real OpenSim scale and IK, session video, MediaPipe Heavy asset, and a phone-width check of the five-tab bar and the opening drop.
+
+**Next:** Push `master` only if asked. Re-run `UiTreeWalkTest` and `RealDevicePipelineInstrumentationTest` on the tablet before any tag.
+
+
+
