@@ -228,6 +228,34 @@ class ExportersAndOnnxPipelineTest {
             blankDecoded[0].confidence < 0.10f
         )
 
+        // 5b. Verify real MMPose RTMPose-m SimCC logit scale (max ~0.86, negative lobe ~-0.25, Z ~3.4)
+        // stays confident (>80%) while low-amplitude edge spike on blank gray (max ~0.15, Z ~5.5) is rejected (<10%)
+        val mmposeX = Array(17) {
+            FloatArray(384) { bin ->
+                val d = (bin - 180f) / 6.0f
+                (0.95 * kotlin.math.exp((-0.5f * d * d).toDouble()) - 0.18 * kotlin.math.sin(bin * 0.07)).toFloat()
+            }
+        }
+        val mmposeY = Array(17) {
+            FloatArray(512) { bin ->
+                val d = (bin - 240f) / 6.0f
+                (0.95 * kotlin.math.exp((-0.5f * d * d).toDouble()) - 0.18 * kotlin.math.cos(bin * 0.05)).toFloat()
+            }
+        }
+        val mmposeDecoded = engine.decodeSimCcLogits(mmposeX, mmposeY)
+        assertTrue(
+            "MMPose RTMPose-m SimCC profile (prominence ~0.95, Z ~3.4) must yield >80% confidence, got ${mmposeDecoded[0].confidence}",
+            mmposeDecoded[0].confidence > 0.80f
+        )
+
+        val edgeArtifactX = Array(17) { FloatArray(384) { bin -> if (bin == 383) 0.14f else 0.0f } }
+        val edgeArtifactY = Array(17) { FloatArray(512) { bin -> if (bin == 511) 0.15f else 0.0f } }
+        val edgeDecoded = engine.decodeSimCcLogits(edgeArtifactX, edgeArtifactY)
+        assertTrue(
+            "Blank-frame corner spike (prominence ~0.14, high Z) must be rejected (<10%), got ${edgeDecoded[0].confidence}",
+            edgeDecoded[0].confidence < 0.10f
+        )
+
         // 6. Verify MediaPipe World Landmark convention (+X image-right/subject-left, +Y down, -Z toward camera)
         val mpStanding = BodyLandmarkIndex.ALL.map { idx ->
             val ref = liftedStanding[idx.id]

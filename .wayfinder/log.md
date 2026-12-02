@@ -243,6 +243,55 @@
 
 **Next:** Push `master` to `origin` for `saurav997`. Device signup waits on `app/google-services.json`.
 
+## 2026-12-02 04:24 — Fixed RTMPose SimCC confidence gate and proved full host + SM_X406B e2e green
+
+**Agent:** Tester
+**Type:** fix
+**Summary:** Fixed RTMPose-m SimCC peak-confidence gating in `OnnxRtmPoseEngine` and verified all 31 JVM tests, 4 Python backend tests, and all 4 physical-device instrumentation tests passing on Samsung `SM_X406B`.
+
+**Details:**
+- Audited all 21 Grok 4.7 commits (`d8936e9`..`565cf0e`): CameraX 1.4.1 + widest-FOV pinch/slider zoom, MediaPipe Lite/Full/Heavy fallback, ONNX letterbox + temporal ROI, calm night/paper UI (`#14161C` / `#F3F1EC`) with dropping opening ring and armature title, 5-stop navigation + `TutorialCatalog` rev 2, `.grok/workflows/` (`kineticcap-e2e.rhai`, `update-tutorial.rhai`), and Room + WorkManager + Firestore offline-outbox sync.
+- Found a real device failure when running `RealDevicePipelineInstrumentationTest` on `SM_X406B` (`R5GL70YS0LX`, Android 16): `OnnxRtmPoseEngine` returned `0` landmarks on `test_human_pose.jpg` because `rtmpose_m_256x192.onnx` SimCC Gaussian targets (`σ = 6` bins) raise per-axis `std` (`~0.23`), making real human joint `Z` average `3.48` (`prominence ≈ 0.60–0.90`) while blank gray frames have tiny `std` (`prominence ≈ 0.13`, `Z ≈ 5.56`). Pure `(zScore - 3.3) / 2.2` crushed real human confidence to `~0.14` (`< 0.24` blank-frame gate).
+- Updated `OnnxRtmPoseEngine.subpixelPeakWithSoftmaxConfidence` to gate unnormalized SimCC logits by peak prominence (`(prominence - 0.22f) / 0.42f` with `zScore >= 2.0f`) while preserving `Z`-score scaling for probability-normalized exports, and added MMPose + blank-corner-spike regression assertions in `ExportersAndOnnxPipelineTest.kt`.
+- Fixed `@OptIn(ExperimentalCamera2Interop::class)` on `CameraPoseController.shortestFocalMm` so `:app:lintDebug` passes with 0 errors.
+- Synced `.agent/skills/wayfinder/SKILL.md` with `.cursor/skills/wayfinder/SKILL.md` so both agent harnesses enforce simultaneous `README.md` updates.
+- Files touched: `app/src/main/java/com/kineticcap/mocap/ml/OnnxRtmPoseEngine.kt`, `app/src/main/java/com/kineticcap/mocap/camera/CameraPoseController.kt`, `app/src/test/java/com/kineticcap/mocap/ExportersAndOnnxPipelineTest.kt`, `.agent/skills/wayfinder/SKILL.md`, `.wayfinder/log.md`, `README.md`.
+- Measured impact:
+  - Host: `31/31` JVM/Robolectric tests (`AccountSyncTest` 7, `BiomechanicsAndKinematicsTest` 10, `ExportersAndOnnxPipelineTest` 5, `SignalFilteringAndOverlayTest` 4, `CameraZoomMathTest` 2, `TutorialCatalogTest` 2, `ReadmeAndWayfinderSkillTest` 1) + `4/4` Python backend `unittest` (`0.31s`), `0` failures.
+  - Device (`SM_X406B`, `R5GL70YS0LX`): `4/4` `connectedDebugAndroidTest` green (`RealDevicePipelineInstrumentationTest` 3/3 + `UiTreeWalkTest` 1/1). MediaPipe Lite GPU `58.0 ms` (`17.2 fps`), MediaPipe Lite CPU `82.6 ms` (`12.1 fps`), MediaPipe Full GPU `53.9 ms` (`18.6 fps`), ONNX RTMPose-m NNAPI `68.7 ms` (`14.5 fps`, `kneeR=76.4°`, `kneeL=80.7°`). Live APK launch `TOTAL PSS = 297.9 MB`, `Thermal Status = 0` (`AP 31.8°C`, `SKIN 29.7°C`).
+- Commit: `fix(ml): gate RTMPose SimCC confidence on logit prominence and verify SM_X406B e2e` (not pushed).
+
+**Next:** Proceed to next product priorities: (1) Firebase `app/google-services.json` provisioning + two-device live account sync test (`docs/FIREBASE_SETUP.md`), (2) phone-width layout & front-camera pinch check, and (3) core research backlog (trained OpenCap LSTM/enhancer ONNX model replacing anthropometric 43-marker synthesis, constrained OpenSim multibody IK solver, and synchronized session MP4 video recording).
+
+## 2026-12-02 04:05 — Two-phone triangulation spec
+
+**Agent:** Researcher
+**Type:** research
+**Summary:** Two-phone triangulation is specified and not built. The spec is `docs/MULTICAMERA_ANDROID_SPEC.md`.
+
+**Details:**
+- The request is multicamera sync that starts with Android phones only and ends in an in-app triangulated trial. Firebase account sync is a different feature and is unchanged.
+- Today each phone records alone. `triangulate_point_dlt` and `synchronize_streams` live in `backend/opencap_pipeline.py`. The app does not call them. `synchronize_streams` is an integer lag on one series.
+- The spec makes one phone the hub and one the guest on the same Wi-Fi, aligns six joints to a fraction of a frame, solves the camera pair, scales to body height, and writes a `CaptureSession` with `reconstruction = TwoPhoneDlt`. Monocular recording stays the default. Rejected points stay missing rather than becoming the origin.
+- Files: `docs/MULTICAMERA_ANDROID_SPEC.md`, a milestone pointer in `Android_OpenCap_Spec.md`, this log, and the README note. No capture code was changed.
+
+**Next:** Build phase A (the Kotlin math and the JVM fixtures) before any hub UI.
+
+## 2026-12-02 04:40 — QR trial id and on-device triangulation contract
+
+**Agent:** Researcher
+**Type:** research
+**Summary:** The triangulation contract is `doc/triangulation_spec.md`. A QR code shares one trial id. The solve runs on the phone CPU. Documentation markdown now lives in `doc/`.
+
+**Details:**
+- `/find-skills` query `android camera qr triangulation documentation spec` returned no skill. Nothing was installed. The local Wayfinder logger is the record for this change.
+- The previous draft used a 4-digit hub code. That is not what this contract does. The hub mints a UUID, draws `kineticcap://join?v=1&trialId=<uuid>`, and the guest scan stores that same id.
+- Two Firebase accounts are not merged. The rules still allow only `request.auth.uid == uid`. Sign-in is optional. The same account may later upload the hub's metadata under that one uid.
+- The solver is `com.kineticcap.mocap.multiview`: float structure-of-arrays, a 4×4 double SVD, `ButterworthFilter.filtfilt1D`, and a little-endian `KC2V` blob. Python stays the test oracle. The phone does not call the Python triangulation route.
+- Markdown specs and reports moved from the repo root and from `docs/` into `doc/`. `README.md` stays at the root. Pictures stay in `docs/readme/`. Removed `docs/MULTICAMERA_ANDROID_SPEC.md`.
+
+**Next:** Build phase A from `doc/triangulation_spec.md` before any QR screen.
+
 
 
 

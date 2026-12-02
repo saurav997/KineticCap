@@ -12,7 +12,8 @@ Invoke after any completed deliverable, model change, optimization, test result,
 
 ## Instructions
 1. Create or append to `.wayfinder/log.md` in the project root.
-2. Add a new entry with the following structure:
+2. Every invocation updates README.md in the same pass as `.wayfinder/log.md`. This is unconditional. In that same pass, append a dated line under `## Wayfinder notes` that matches the log summary, and revise any feature sentence the change made untrue. Do not skip the README because the log was written.
+3. Add a new entry with the following structure:
 
 ```markdown
 ## YYYY-MM-DD HH:MM — <short title>

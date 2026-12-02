@@ -362,6 +362,7 @@ class CameraPoseController(
             .build()
     }
 
+    @OptIn(ExperimentalCamera2Interop::class)
     private fun shortestFocalMm(info: CameraInfo): Float {
         val focals = runCatching {
             Camera2CameraInfo.from(info)

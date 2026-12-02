@@ -463,11 +463,15 @@ class OnnxRtmPoseEngine : PoseEstimatorEngine {
 
     /**
      * Finds the SimCC logit peak, computes local ±2-bin soft-argmax sub-pixel coordinate,
-     * and evaluates scale-invariant peak Z-score (`(max - mean) / std`) gated by logit prominence
-     * so real RTMPose peaks (σ ≈ 4.9–5.66, Z > 6) achieve >95% confidence while flat/noisy frames score <5%.
+     * and evaluates SimCC peak prominence (`max - mean`) alongside Z-score (`(max - mean) / std`).
+     * In MMPose RTMPose exports (`σ = 6` bins across 384/512 bins), real human peaks exhibit
+     * `prominence ≈ 0.55–1.05` (`Z ≈ 2.6–5.0`), whereas blank/noisy frames stay `< 0.18`
+     * even when tiny background variance inflates `Z`. Probability-normalized SimCC exports
+     * (`sum ≈ 1.0`, `min >= 0`) fall back to pure Z-score scaling.
      */
     private fun subpixelPeakWithSoftmaxConfidence(logits: FloatArray): Pair<Float, Float> {
         if (logits.isEmpty()) return 0f to 0f
+        var minVal = logits[0]
         var maxIdx = 0
         var maxVal = logits[0]
         var sum = 0.0
@@ -477,6 +481,7 @@ class OnnxRtmPoseEngine : PoseEstimatorEngine {
             val vd = v.toDouble()
             sum += vd
             sumSq += vd * vd
+            if (v < minVal) minVal = v
             if (v > maxVal) {
                 maxVal = v
                 maxIdx = i
@@ -501,13 +506,11 @@ class OnnxRtmPoseEngine : PoseEstimatorEngine {
             localWeightedIdx += w * i
         }
         val refinedIdx = if (localW > 1e-9) (localWeightedIdx / localW).toFloat() else maxIdx.toFloat()
-        // Pure scale-invariant Z-score confidence: works identically for normalized SimCC probabilities
-        // (max ≈ 0.08, std ≈ 0.011 -> Z ≈ 6.5) and unnormalized logits (max ≈ 6.0, std ≈ 0.9 -> Z ≈ 6.5),
-        // while rejecting uniform/noisy blank backgrounds (Z < 3.3 -> conf = 0.02).
-        val scaledConf = if (std <= 1e-6f) {
-            0.02f
-        } else {
-            ((zScore - 3.3f) / 2.2f).coerceIn(0.02f, 0.99f)
+        val isProbabilityNormalized = minVal >= -1e-4f && sum in 0.95..1.05
+        val scaledConf = when {
+            std <= 1e-6f || zScore < 2.0f -> 0.02f
+            isProbabilityNormalized -> ((zScore - 3.3f) / 2.2f).coerceIn(0.02f, 0.99f)
+            else -> ((prominence - 0.22f) / 0.42f).coerceIn(0.02f, 0.99f)
         }
         return refinedIdx to scaledConf
     }
