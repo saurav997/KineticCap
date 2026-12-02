@@ -28,3 +28,8 @@ data class DrainReport(
     val sentIds: List<String>,
     val waiting: Int
 )
+
+data class AppliedRemote(
+    val sessions: List<SessionSyncRecord> = emptyList(),
+    val settings: SettingsSyncRecord? = null
+)

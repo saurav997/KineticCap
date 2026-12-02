@@ -12,6 +12,7 @@ import com.kineticcap.mocap.biomechanics.GravityAligner
 import com.kineticcap.mocap.biomechanics.JointAngleCalculator
 import com.kineticcap.mocap.camera.CameraPoseController
 import com.kineticcap.mocap.data.sync.AccountSyncWorker
+import com.kineticcap.mocap.data.sync.CloudListenHandle
 import com.kineticcap.mocap.data.sync.FirebaseSyncGateway
 import com.kineticcap.mocap.camera.CameraZoom
 import com.kineticcap.mocap.camera.DeviceSensorAndThermalMonitor
@@ -86,6 +87,7 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
     private var simTickerJob: Job? = null
     private var playbackJob: Job? = null
     private var calibrationJob: Job? = null
+    private var cloudListen: CloudListenHandle? = null
 
     private val sensorMonitor = DeviceSensorAndThermalMonitor(
         context = appContext,
@@ -148,6 +150,7 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             AccountSyncWorker.ensure(appContext)
+            watchCloud()
             kotlinx.coroutines.withContext(Dispatchers.Default) {
                 coordinator.configure(loadedSettings, loadedCal)
             }
@@ -538,29 +541,72 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val gateway = FirebaseSyncGateway(appContext)
             val result = gateway.createAccount(email.trim(), password)
-            _uiState.update {
-                it.copy(
-                    syncStatusLabel = result.fold(
-                        onSuccess = { "Synced" },
-                        onFailure = { err -> err.message ?: "Could not create the account." }
-                    )
-                )
+            if (result.isFailure) {
+                _uiState.update {
+                    it.copy(syncStatusLabel = result.exceptionOrNull()?.message ?: "Could not create the account.")
+                }
+                return@launch
             }
-            if (result.isSuccess) refreshSyncLabel()
+            syncSignedInAccount(gateway)
         }
     }
 
     fun signIn(email: String, password: String) {
         viewModelScope.launch {
-            val result = FirebaseSyncGateway(appContext).signIn(email.trim(), password)
-            if (result.isSuccess) refreshSyncLabel()
-            else _uiState.update { it.copy(syncStatusLabel = result.exceptionOrNull()?.message ?: "Could not sign in.") }
+            val gateway = FirebaseSyncGateway(appContext)
+            val result = gateway.signIn(email.trim(), password)
+            if (result.isFailure) {
+                _uiState.update {
+                    it.copy(syncStatusLabel = result.exceptionOrNull()?.message ?: "Could not sign in.")
+                }
+                return@launch
+            }
+            syncSignedInAccount(gateway)
         }
     }
 
     fun signOut() {
+        cloudListen?.stop()
+        cloudListen = null
         FirebaseSyncGateway(appContext).signOut()
         viewModelScope.launch { refreshSyncLabel() }
+    }
+
+    private fun watchCloud() {
+        cloudListen?.stop()
+        cloudListen = null
+        val gateway = FirebaseSyncGateway(appContext)
+        val uid = gateway.uid() ?: return
+        cloudListen = gateway.listen(uid) { payloads, settings ->
+            viewModelScope.launch {
+                repository.applyCloudPayloads(uid, payloads, settings)
+                publishSessions()
+            }
+        }
+    }
+
+    private suspend fun syncSignedInAccount(gateway: FirebaseSyncGateway) {
+        _uiState.update { it.copy(syncStatusLabel = "Syncing") }
+        watchCloud()
+        val uid = gateway.uid()
+        if (uid != null && gateway.online()) {
+            val snap = gateway.pull(uid)
+            repository.applyCloudPayloads(uid, snap.sessionPayloads, snap.settingsPayload)
+        }
+        repository.drainCloud(gateway.online())
+        publishSessions()
+    }
+
+    private suspend fun publishSessions() {
+        val sessions = repository.loadAllSessions()
+        _uiState.update { state ->
+            val selected = sessions.firstOrNull { it.id == state.selectedSession?.id } ?: sessions.firstOrNull()
+            state.copy(
+                sessions = sessions,
+                selectedSession = selected,
+                syncStatusLabel = repository.syncStatusLabel()
+            )
+        }
     }
 
     private suspend fun refreshSyncLabel() {
@@ -681,6 +727,8 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        cloudListen?.stop()
+        cloudListen = null
         super.onCleared()
         sensorMonitor.stop()
         cameraController.stop()

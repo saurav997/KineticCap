@@ -226,6 +226,23 @@
 
 **Next:** Do not push. Re-run device signup only after `google-services.json` is in `app/`.
 
+## 2026-12-02 03:30 — Remote snapshots land in Room and the session list
+
+**Agent:** Orchestrator
+**Type:** feat
+**Summary:** Existing session files are copied into Room once, and a signed-in phone applies the account's Firestore snapshot into Room and the session list.
+
+**Details:**
+- Skills stay the ones chosen at 03:20. `npx skills find` had no Firebase skill and no `android-battery-optimizer` at or above 1K installs. Closest skills are this repo's Wayfinder logger and `.grok/workflows/kineticcap-e2e.rhai`.
+- Swarm, each continuing the named predecessor and required to read the latest Wayfinder entries before starting: Frontend Agent (predecessor: Frontend Agent), Backend / ML Pipeline Agent (predecessor: Backend / ML Pipeline Agent), CPU/GPU/Camera Optimization Agent (predecessor: CPU/GPU/Camera Optimization Agent), Science Researcher Agent (predecessor: Science Researcher Agent), Tester Agent (predecessor: Tester Agent), Battery Optimization Agent (new track; no battery skill qualified).
+- Schema is unchanged. Firestore `users/{uid}/sessions/{id}` and `users/{uid}/settings/pipeline` store plain JSON payload strings. `SnapshotMerger` decodes them. `OutboxDrainer.applyRemote` writes Room only when the owner uid is non-blank and `updatedAtEpochMs` is newer. `SessionRepository.applyCloudPayloads` updates the session file the list reads and keeps pose frames already on this phone. A deleted snapshot removes that file. `loadAllSessions` enqueues a JSON trial only when Room has no row for that id.
+- `FirebaseSyncGateway.listen` watches the session collection and `settings/pipeline`. `AccountSyncWorker` pulls, applies, then drains. It still does not open the camera or a pose model. Backoff still starts at 30 seconds.
+- Tester Agent: `AccountSyncTest` covers the payload path into Room and the session file, a blank owner, an older snapshot, a delete, and the one-time JSON import. `:app:testDebugUnitTest` was BUILD SUCCESSFUL (exit 0, 6m 41s) with no `google-services.json`.
+- Battery: `adb devices -l` showed `R5GL70YS0LX` (`SM_X406B`) in state `device`. A point sample while USB powered read level 100, dumpsys temperature 249, thermal status 0. `app/google-services.json` is absent, so a 5–10 minute recording-plus-sync profile was not run. No milliamp-hour delta was computed.
+- Gaps: the human still follows `docs/FIREBASE_SETUP.md`. Signup on two devices was not run. Google Sign-In and Storage uploads stay optional. No iOS app. Trained marker augmenter, real OpenSim scale and IK, and session video are not finished.
+
+**Next:** Push `master` to `origin` for `saurav997`. Device signup waits on `app/google-services.json`.
+
 
 
 

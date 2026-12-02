@@ -2,7 +2,7 @@ package com.kineticcap.mocap
 
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
-import com.kineticcap.mocap.data.sync.FirebaseSyncGateway
+import com.kineticcap.mocap.data.SessionRepository
 import com.kineticcap.mocap.data.sync.KineticDatabase
 import com.kineticcap.mocap.data.sync.OutboxDrainer
 import com.kineticcap.mocap.data.sync.RoomAccountStore
@@ -12,10 +12,17 @@ import com.kineticcap.mocap.data.sync.SyncBackoff
 import com.kineticcap.mocap.data.sync.SyncPhase
 import com.kineticcap.mocap.data.sync.syncPhase
 import com.kineticcap.mocap.data.sync.syncStatusLabel
+import com.kineticcap.mocap.domain.model.CalibrationProfile
+import com.kineticcap.mocap.domain.model.CaptureSession
+import com.kineticcap.mocap.domain.model.PipelineSettings
+import com.kineticcap.mocap.domain.model.SessionSummaryMetrics
 import com.kineticcap.mocap.ui.guide.TutorialCatalog
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -108,6 +115,93 @@ class AccountSyncTest {
         assertTrue(text.contains("The app works offline"))
         assertTrue(text.contains("another device signed into the same account sees the sessions"))
     }
+
+    @Test
+    fun remotePayloadUpdatesRoomAndTheSessionFileTheListReads() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext(),
+            KineticDatabase::class.java
+        ).allowMainThreadQueries().build()
+        val store = RoomAccountStore(db.accountDao())
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val repo = SessionRepository(context, store)
+        val record = sample("phone-b", "Squat from the other phone", 8_000L).copy(
+            peakKneeFlexionRight = 91.5f,
+            peakKneeFlexionLeft = 88.5f
+        )
+        repo.applyCloudPayloads(
+            ownerUid = "user-a",
+            sessionPayloads = listOf(syncJson.encodeToString(record)),
+            settingsPayload = syncJson.encodeToString(
+                SettingsSyncRecord(syncJson.encodeToString(PipelineSettings(useFrontCamera = true)), 8_000L)
+            )
+        )
+        val row = store.session("phone-b")
+        assertEquals("Squat from the other phone", row?.title)
+        assertEquals(91.5, (row?.peakKneeFlexionRight ?: -1f).toDouble(), 0.01)
+        val file = File(context.filesDir, "sessions/phone-b.json")
+        assertTrue(file.readText().contains("Squat from the other phone"))
+        val settings = syncJson.decodeFromString<PipelineSettings>(
+            File(context.filesDir, "config/pipeline_settings.json").readText()
+        )
+        assertTrue(settings.useFrontCamera)
+
+        repo.applyCloudPayloads(
+            "user-a",
+            listOf(syncJson.encodeToString(record.copy(title = "Old title", updatedAtEpochMs = 1L))),
+            null
+        )
+        assertEquals("Squat from the other phone", store.session("phone-b")?.title)
+
+        repo.applyCloudPayloads(
+            "",
+            listOf(syncJson.encodeToString(sample("hidden", "Hidden squat", 9_000L))),
+            null
+        )
+        assertNull(store.session("hidden"))
+
+        repo.applyCloudPayloads(
+            "user-a",
+            listOf(syncJson.encodeToString(record.copy(deleted = true, updatedAtEpochMs = 9_000L))),
+            null
+        )
+        assertFalse(File(context.filesDir, "sessions/phone-b.json").exists())
+        db.close()
+    }
+
+    @Test
+    fun anExistingSessionFileIsQueuedIntoRoomOnce() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext(),
+            KineticDatabase::class.java
+        ).allowMainThreadQueries().build()
+        val store = RoomAccountStore(db.accountDao())
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val dir = File(context.filesDir, "sessions").apply { mkdirs() }
+        val session = CaptureSession(
+            id = "legacy-file",
+            title = "Legacy squat",
+            activityTag = "Deep Squat",
+            createdAtEpochMs = 1_000L,
+            durationMs = 1_000L,
+            fps = 30f,
+            frameCount = 1,
+            modelName = "MediaPipe Pose Lite",
+            calibration = CalibrationProfile(),
+            summaryMetrics = SessionSummaryMetrics(peakKneeFlexionRight = 40f, peakKneeFlexionLeft = 41f)
+        )
+        File(dir, "legacy-file.json").writeText(syncJson.encodeToString(session))
+        val repo = SessionRepository(context, store)
+        val loaded = repo.loadAllSessions()
+        assertTrue(loaded.any { it.id == "legacy-file" && it.title == "Legacy squat" })
+        assertEquals("Legacy squat", store.session("legacy-file")?.title)
+        val before = store.pending(Long.MAX_VALUE).size
+        repo.loadAllSessions()
+        assertEquals(before, store.pending(Long.MAX_VALUE).size)
+        db.close()
+    }
+
+    private val syncJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     private fun sample(id: String, title: String, at: Long) = SessionSyncRecord(
         id = id,

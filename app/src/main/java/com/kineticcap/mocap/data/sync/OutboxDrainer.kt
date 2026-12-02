@@ -72,21 +72,26 @@ class OutboxDrainer(
         ownerUid: String,
         sessions: List<SessionSyncRecord>,
         settings: SettingsSyncRecord?
-    ) {
-        if (ownerUid.isBlank()) return
+    ): AppliedRemote {
+        if (ownerUid.isBlank()) return AppliedRemote()
         store.setOwnerUid(ownerUid)
+        val written = ArrayList<SessionSyncRecord>()
         for (remote in sessions) {
             val local = store.session(remote.id)
             if (local == null || remote.updatedAtEpochMs >= local.updatedAtEpochMs) {
                 store.upsertSession(remote)
+                written += remote
             }
         }
+        var writtenSettings: SettingsSyncRecord? = null
         if (settings != null) {
             val local = store.settings()
             if (local == null || settings.updatedAtEpochMs >= local.updatedAtEpochMs) {
                 store.upsertSettings(settings)
+                writtenSettings = settings
             }
         }
+        return AppliedRemote(written, writtenSettings)
     }
 
     companion object {

@@ -23,8 +23,14 @@ class AccountSyncWorker(
     override suspend fun doWork(): Result {
         if (SyncBackoff.runsCameraOrPose) return Result.failure()
         val gateway = FirebaseSyncGateway(applicationContext)
-        if (!gateway.configured() || gateway.uid() == null) return Result.success()
-        val report = SessionRepository(applicationContext).drainCloud(gateway.online())
+        val uid = gateway.uid()
+        if (!gateway.configured() || uid == null) return Result.success()
+        val repository = SessionRepository(applicationContext)
+        if (gateway.online()) {
+            val snap = gateway.pull(uid)
+            repository.applyCloudPayloads(uid, snap.sessionPayloads, snap.settingsPayload)
+        }
+        val report = repository.drainCloud(gateway.online())
         return if (report.waiting > 0) Result.retry() else Result.success()
     }
 

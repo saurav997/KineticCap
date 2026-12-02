@@ -5,10 +5,24 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
+import com.google.android.gms.tasks.Task
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
+
+data class CloudSnapshot(
+    val sessionPayloads: List<String> = emptyList(),
+    val settingsPayload: String? = null
+)
+
+class CloudListenHandle(private val registrations: List<ListenerRegistration>) {
+    fun stop() {
+        registrations.forEach { registration ->
+            runCatching { registration.remove() }
+        }
+    }
+}
 
 /**
  * Email/password accounts and the user's Firestore folder.
@@ -70,13 +84,40 @@ class FirebaseSyncGateway(private val context: Context) {
             .addOnFailureListener { onDone(false) }
     }
 
-    fun listen(uid: String, onPayloads: (List<String>, String?) -> Unit): ListenerRegistration? {
+    suspend fun pull(uid: String): CloudSnapshot {
+        val db = firestoreOrNull() ?: return CloudSnapshot()
+        if (uid.isBlank()) return CloudSnapshot()
+        val sessionSnap = db.collection("users").document(uid).collection("sessions").get().awaitOrNull()
+        val settingsSnap = db.collection("users").document(uid)
+            .collection("settings").document("pipeline").get().awaitOrNull()
+        return CloudSnapshot(
+            sessionPayloads = sessionSnap?.documents?.mapNotNull { it.getString("payload") }.orEmpty(),
+            settingsPayload = settingsSnap?.getString("payload")
+        )
+    }
+
+    fun listen(uid: String, onChange: (List<String>, String?) -> Unit): CloudListenHandle? {
         val db = firestoreOrNull() ?: return null
-        return db.collection("users").document(uid).collection("sessions")
+        if (uid.isBlank()) return null
+        var sessionPayloads: List<String> = emptyList()
+        var settingsPayload: String? = null
+        val sessionsReg = db.collection("users").document(uid).collection("sessions")
             .addSnapshotListener { snap, _ ->
-                val payloads = snap?.documents?.mapNotNull { it.getString("payload") }.orEmpty()
-                onPayloads(payloads, null)
+                sessionPayloads = snap?.documents?.mapNotNull { it.getString("payload") }.orEmpty()
+                onChange(sessionPayloads, settingsPayload)
             }
+        val settingsReg = db.collection("users").document(uid)
+            .collection("settings").document("pipeline")
+            .addSnapshotListener { snap, _ ->
+                settingsPayload = snap?.getString("payload")
+                onChange(sessionPayloads, settingsPayload)
+            }
+        return CloudListenHandle(listOf(sessionsReg, settingsReg))
+    }
+
+    private suspend fun <T> Task<T>.awaitOrNull(): T? = suspendCancellableCoroutine { cont ->
+        addOnSuccessListener { if (cont.isActive) cont.resume(it) }
+        addOnFailureListener { if (cont.isActive) cont.resume(null) }
     }
 
     private fun authOrNull(): FirebaseAuth? = if (configured()) FirebaseAuth.getInstance() else null

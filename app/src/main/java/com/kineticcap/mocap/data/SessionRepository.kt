@@ -10,17 +10,20 @@ import com.kineticcap.mocap.domain.model.CalibrationProfile
 import com.kineticcap.mocap.domain.model.CaptureSession
 import com.kineticcap.mocap.domain.model.PipelineSettings
 import com.kineticcap.mocap.domain.model.PoseFrame
+import com.kineticcap.mocap.domain.model.SessionSummaryMetrics
 import com.kineticcap.mocap.domain.model.SimulatedMovementPreset
 import com.kineticcap.mocap.export.BvhExporter
 import com.kineticcap.mocap.export.CsvExporter
 import com.kineticcap.mocap.export.JsonSessionExporter
 import com.kineticcap.mocap.export.MotExporter
+import com.kineticcap.mocap.data.sync.AccountStore
 import com.kineticcap.mocap.data.sync.FirebaseSyncGateway
 import com.kineticcap.mocap.data.sync.KineticDatabase
 import com.kineticcap.mocap.data.sync.OutboxDrainer
 import com.kineticcap.mocap.data.sync.RoomAccountStore
 import com.kineticcap.mocap.data.sync.SessionSyncRecord
 import com.kineticcap.mocap.data.sync.SettingsSyncRecord
+import com.kineticcap.mocap.data.sync.SnapshotMerger
 import com.kineticcap.mocap.data.sync.syncPhase
 import com.kineticcap.mocap.data.sync.syncStatusLabel
 import com.kineticcap.mocap.export.TrcExporter
@@ -56,7 +59,10 @@ data class OfflineBackendResult(
     val previewSnippet: String
 )
 
-class SessionRepository(private val context: Context) {
+class SessionRepository(
+    private val context: Context,
+    accounts: AccountStore? = null
+) {
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -64,8 +70,12 @@ class SessionRepository(private val context: Context) {
         prettyPrint = false
     }
 
+    private val accountStore: AccountStore by lazy {
+        accounts ?: RoomAccountStore(KineticDatabase.get(context).accountDao())
+    }
+
     private val drainer: OutboxDrainer by lazy {
-        OutboxDrainer(RoomAccountStore(KineticDatabase.get(context).accountDao()))
+        OutboxDrainer(accountStore)
     }
 
     private val sessionsDir: File get() = File(context.filesDir, "sessions").apply { mkdirs() }
@@ -109,7 +119,16 @@ class SessionRepository(private val context: Context) {
             ?.sortedByDescending { it.createdAtEpochMs }
             .orEmpty()
 
-        if (existing.isNotEmpty()) return@withContext existing
+        if (existing.isNotEmpty()) {
+            existing.forEach { session ->
+                runCatching {
+                    if (accountStore.session(session.id) == null) {
+                        drainer.rememberSession(session.toSyncRecord(session.createdAtEpochMs))
+                    }
+                }
+            }
+            return@withContext existing
+        }
 
         // Seed 2 clinically realistic reference trials on first launch for immediate inspection & export
         val seeded = listOf(
@@ -146,34 +165,98 @@ class SessionRepository(private val context: Context) {
         }
     }
 
+    /**
+     * Payload strings from the signed-in user's Firestore folder.
+     * Newer rows land in Room. The session list reads the JSON file, so a stub is written
+     * without replacing pose frames that already live on this phone.
+     */
+    suspend fun applyCloudPayloads(
+        ownerUid: String,
+        sessionPayloads: List<String>,
+        settingsPayload: String?
+    ) = withContext(Dispatchers.IO) {
+        val applied = SnapshotMerger(json).apply(drainer, ownerUid, sessionPayloads, settingsPayload)
+        for (record in applied.sessions) {
+            val file = File(sessionsDir, "${record.id}.json")
+            if (record.deleted) {
+                file.delete()
+                continue
+            }
+            val existing = if (file.exists()) {
+                runCatching { json.decodeFromString<CaptureSession>(file.readText()) }.getOrNull()
+            } else {
+                null
+            }
+            val base = existing ?: CaptureSession(
+                id = record.id,
+                title = record.title,
+                activityTag = record.activityTag,
+                createdAtEpochMs = record.createdAtEpochMs,
+                durationMs = record.durationMs,
+                fps = record.fps,
+                frameCount = record.frameCount,
+                modelName = record.modelName,
+                calibration = CalibrationProfile(),
+                summaryMetrics = SessionSummaryMetrics(
+                    peakKneeFlexionRight = record.peakKneeFlexionRight,
+                    peakKneeFlexionLeft = record.peakKneeFlexionLeft
+                )
+            )
+            val updated = base.copy(
+                title = record.title,
+                activityTag = record.activityTag,
+                createdAtEpochMs = record.createdAtEpochMs,
+                durationMs = record.durationMs,
+                fps = record.fps,
+                frameCount = if (base.frames.isEmpty()) record.frameCount else base.frameCount,
+                modelName = record.modelName,
+                summaryMetrics = base.summaryMetrics.copy(
+                    peakKneeFlexionRight = record.peakKneeFlexionRight,
+                    peakKneeFlexionLeft = record.peakKneeFlexionLeft
+                )
+            )
+            file.writeText(json.encodeToString(updated))
+        }
+        val settingsRecord = applied.settings ?: return@withContext
+        val parsed = runCatching {
+            json.decodeFromString<PipelineSettings>(settingsRecord.settingsJson)
+        }.getOrNull() ?: return@withContext
+        File(configDir, "pipeline_settings.json").writeText(json.encodeToString(parsed))
+    }
+
     suspend fun drainCloud(online: Boolean) = withContext(Dispatchers.IO) {
-        val gateway = FirebaseSyncGateway(context)
-        val uid = gateway.uid()
-        val canSend = online && gateway.configured() && uid != null
-        drainer.drain(System.currentTimeMillis(), canSend) { entry ->
-            suspendCancellableCoroutine { cont ->
-                gateway.push(uid!!, entry) { ok ->
-                    if (cont.isActive) cont.resume(ok)
+        cloudSyncing = true
+        try {
+            val gateway = FirebaseSyncGateway(context)
+            val uid = gateway.uid()
+            val canSend = online && gateway.configured() && uid != null
+            drainer.drain(System.currentTimeMillis(), canSend) { entry ->
+                suspendCancellableCoroutine { cont ->
+                    gateway.push(uid!!, entry) { ok ->
+                        if (cont.isActive) cont.resume(ok)
+                    }
                 }
             }
+        } finally {
+            cloudSyncing = false
         }
     }
 
     suspend fun syncStatusLabel(): String = withContext(Dispatchers.IO) {
         val gateway = FirebaseSyncGateway(context)
-        val pending = runCatching { KineticDatabase.get(context).accountDao().outboxCount() }.getOrDefault(0)
+        val pending = runCatching { accountStore.pending(Long.MAX_VALUE).size }.getOrDefault(0)
         syncStatusLabel(
             syncPhase(
                 configured = gateway.configured(),
                 signedIn = gateway.uid() != null,
                 pending = pending,
-                syncing = false
+                syncing = cloudSyncing
             )
         )
     }
 
     private suspend fun drainerLetSession(sessionId: String): SessionSyncRecord? {
-        return RoomAccountStore(KineticDatabase.get(context).accountDao()).session(sessionId)
+        return accountStore.session(sessionId)
     }
 
     suspend fun exportSessionToFile(
@@ -300,6 +383,11 @@ class SessionRepository(private val context: Context) {
         peakKneeFlexionLeft = summaryMetrics.peakKneeFlexionLeft,
         updatedAtEpochMs = now
     )
+
+    companion object {
+        @Volatile
+        var cloudSyncing: Boolean = false
+    }
 
     private fun sessionSlug(session: CaptureSession): String =
         session.title
