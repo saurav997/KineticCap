@@ -14,7 +14,7 @@ KineticCap is an open-source Android studio for markerless motion capture and 3D
 
 ## Project Architecture
 
-The app has four focused destinations: Record, Setup, Sessions, and Settings. Instead of a static help tab, an interactive **tutorial overlay** launches on first open (and whenever **Tutorial mode** or the header tour button is tapped) to guide the user step by step across live screens through tripod placement, motionless neutral calibration, two-phone QR pairing, single arm-raise synchronization, and OpenSim export.
+The app has four focused destinations: Record, Setup, Sessions, and Settings. Instead of a static help tab, an interactive **tutorial overlay** launches on first open (and whenever **Tutorial mode** or the header tour button is tapped) to guide the user step by step across live screens through tripod placement, motionless neutral calibration, two-phone QR pairing, single arm-raise synchronization, OpenSim export, and the Sessions armature export of glTF, BVH, and rig JSON.
 
 ## Getting Started
 
@@ -53,8 +53,8 @@ python -m unittest discover -s backend/tests -v
   - Either phone taps Record; both start together when the second phone taps Record, keeping a 3-second pre-roll landmark ring buffer so an early arm raise is preserved.
   - Facing the hub and raising both arms once locks sub-frame temporal alignment via 6-Hz Butterworth vertical velocity cross-correlation + parabolic refinement (`>= 0.4` lock gate) alongside a `5°` IMU tripod-movement guard.
   - Tapping Save on either phone stops both, streams a compact little-endian `KC2V` binary array to the hub, solves metric 3D coordinates (`Two-phone DLT`) off the camera thread, and opens the trial in Sessions.
-- **Interactive OpenCap tutorial overlay:** Walks new users (or anyone enabling Tutorial mode in Settings) step by step across Setup, Record, Sessions, and Settings with schematic rig & velocity-sync diagrams.
-- **Motionless calibration & OpenSim exports:** Setup captures height and mass plus a 3-second standing neutral pose so standing angles start near zero. Sessions replays trials with scrubbable bilateral waveforms and exports `.trc`, `.mot`, `.bvh`, `.csv`, and `.json`, or posts to an optional local Python processing server.
+- **Interactive OpenCap tutorial overlay:** Walks new users (or anyone enabling Tutorial mode in Settings) step by step across Setup, Record, Sessions, and Settings. The Sessions step shows the armature export: confirm height, then share glTF, BVH, or rig JSON.
+- **Motionless calibration and armature export:** Setup captures height and mass plus a 3-second standing neutral pose so standing angles start near zero. Sessions replays trials and exports `.trc`, `.mot`, `.bvh`, `.csv`, `.json`, a glTF armature `.glb`, and a `.rig.json`. The armature card confirms height before the file is written. Export runs after the tap, not during capture. An optional local Python server can still accept a posted session.
 - **Signature opening:** On launch, the splash ring eases down and the name walks into the spot it left (respecting system reduced-motion settings).
 - **Seamless offline + Firebase multi-device sync:** Settings supports Email/Password accounts (`doc/FIREBASE_SETUP.md`). Room is the primary local store; changes save offline into `OutboxDrainer`, drain immediately to Firestore (`users/{uid}/sessions/{id}` and `users/{uid}/settings/pipeline`) whenever signed in and online (including `TwoPhoneDlt` `trialId` & `reconstruction` metadata, while keeping guest monocular backups local-only), and apply remote snapshots across signed-in devices. Pose frames remain private on the recording phone.
 
@@ -112,3 +112,6 @@ These are not finished and are not shipped:
 - 2026-12-02 05:05 — Implemented on-device two-phone QR + DNS-SD DLT 3D triangulation (`2840590`), wired immediate Room-to-Firebase outbox draining (`0f262b8`), and revamped the entire UI (`304e887`, `10d470a`) with Daylight lab (bright) and Night studio (dark) themes plus interactive OpenCap tutorial overlays replacing the static Guide tab.
 - 2026-12-02 10:56 — Fixed rear-camera CameraX binding and `PreviewView` rebind races on Samsung `SM_X406B` (`bff5fb6`), added a one-tap `"Use live camera"` viewport banner when Reference Twin is active, and enabled 16 KB uncompressed JNI packaging (`CameraX 1.5.3`, `MediaPipe 0.10.35`) to eliminate Android 16's 16 KB ELF compatibility dialog.
 - 2026-12-02 12:14 — Authored `docs/spec.md` defining the stateless multi-agent architecture, zero-allocation binary glTF 2.0 (`.glb`) + 3D `SO(3)` `.bvh` + `.rig.json` armature exporters, and Blender 5.2.2 LTS Slotted-Action retargeting & auto-weighting add-on (`blender/kineticcap_mocap/`).
+- 2026-12-02 13:10 — Sessions exports a glTF armature, a 3D BVH, and a rig JSON from confirmed height. The Blender add-on is `blender/kineticcap_mocap/`. Capture does not run the exporter.
+- 2026-12-02 13:16 — The three armature gates passed. JVM tests and lint were green, the tablet wrote the three files, and Blender 5.2 imported them at 1.820 m.
+- 2026-12-02 13:20 — Tutorial mode includes the armature export step. The overlay draws the skeleton and the three file chips. The export commit is `8ce0000`.

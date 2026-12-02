@@ -342,6 +342,49 @@
 
 **Next:** Execute Wave 1–3 of `docs/spec.md` to ship `.glb`/`.bvh`/`.rig.json` export and `blender/kineticcap_mocap/` verified on `SM_X406B` and `Blender 5.2.2 LTS`.
 
+## 2026-12-02 13:10 — Armature export on the phone
+
+**Agent:** Backend
+**Type:** feat
+**Summary:** Sessions exports a glTF armature, a 3D BVH, and a rig JSON from confirmed height. The Blender add-on is `blender/kineticcap_mocap/`. Capture does not run the exporter.
+
+**Details:**
+- `mux.sh which` found no multiplexer. `HERDR_ENV`, `REX_SESSION`, and `REX_BLOCK` were empty, so the work stayed in this session.
+- `ArmaturePoseSolver` builds 18 parent-local unit quaternions from landmarks after the Butterworth position smooth. `GlbArmatureExporter` writes a little-endian glTF 2.0 binary. `BvhExporter` keeps 57 channels and fills them from those rotations. `RigJsonExporter` writes `kineticcap.armature.v1`.
+- Sessions shows height and format chips, then shares the file. The solve is not on the camera thread and does not schedule a worker.
+- `ArmatureExportTest`, `ExportersAndOnnxPipelineTest`, and `TutorialCatalogTest` passed (`:app:testDebugUnitTest`, BUILD SUCCESSFUL).
+- The Blender add-on can import the three files, scale to height, bind an unrigged mesh, or bake onto a named rig. Headless Blender and the tablet export were not run in this pass.
+- Files: `export/ArmatureHierarchy.kt`, `ArmaturePoseSolver.kt`, `GlbArmatureExporter.kt`, `RigJsonExporter.kt`, `BvhExporter.kt`, `SessionRepository.kt`, `SessionsAndExportScreen.kt`, `MocapViewModel.kt`, `ArmatureExportTest.kt`, `blender/kineticcap_mocap/`, `scripts/package_blender_addon.py`, `scripts/test_blender_headless.py`.
+
+**Next:** Run `scripts/test_blender_headless.py` inside Blender 5.2 and pull a tablet `.glb` before calling the device gate done.
+
+## 2026-12-02 13:16 — Armature gates on the tablet and in Blender
+
+**Agent:** Tester
+**Type:** test
+**Summary:** The three armature gates passed. JVM tests and lint were green, the tablet wrote the three files, and Blender 5.2 imported them at 1.820 m.
+
+**Details:**
+- Gate 1: `:app:testDebugUnitTest :app:lintDebug` finished BUILD SUCCESSFUL in 8 minutes. After that, the glTF inverse-bind accessor count was corrected from 288 floats to 18 matrices, and `ArmatureExportTest` was run again and passed.
+- Gate 2: `:app:connectedDebugAndroidTest` on `R5GL70YS0LX` (`SM-X406B`) passed all 5 instrumentation tests, including `exportsGlbBvhAndRigJsonAtConfirmedHeight`. The fixed build was installed again and that export test passed a second time. Pulled files: `captures/armature_device.glb` (41992 bytes, magic `glTF`), `captures/armature_device.bvh` (42599 bytes, starts `HIERARCHY`), `captures/armature_device.rig.json` (84288 bytes, schema `kineticcap.armature.v1`). Screenshot `captures/tablet_armature.png` shows Sessions with the armature card. `dumpsys thermalservice` reported Thermal Status 0. One `dumpsys meminfo` sample while the app was open reported TOTAL PSS 297605 KB. A second sample was empty because the process was no longer running, so no growth delta was computed.
+- Gate 3: Blender 5.2.2 LTS exited 0. Unrigged import of both files reported height 1.820 m and 18 vertex groups. Mixamo bake reported 80 curves and 250 keys. Preview: `captures/blender_mocap_verified.png`. Log line: `KINETICCAP_BLENDER_OK`.
+
+**Next:** Commit the armature export and the inverse-bind fix when asked. Do not tag `v1.0.0-mvp` from this pass.
+
+## 2026-12-02 13:20 — Tutorial mode includes the armature export
+
+**Agent:** Frontend
+**Type:** feat
+**Summary:** Tutorial mode includes the armature export step. The overlay draws the skeleton and the three file chips. The export commit is `8ce0000`.
+
+**Details:**
+- `TutorialCatalog` revision 6 adds step `export_armature` on Sessions. The body tells the person to confirm height and export glTF, BVH, or rig JSON. Existing sign-in, offline, and second-device sentences stay in the catalog.
+- `MocapTutorialOverlay` draws that step as a teal and amber stick figure beside three file chips, instead of reusing the velocity trace.
+- `TutorialCatalogTest` and `AccountSyncTest.guideExplainsSignInOfflineAndTheSecondDevice` passed.
+- The exporter itself is commit `8ce0000` by `saurav997`: `feat(export): write a glTF armature, a 3D BVH, and a rig JSON`.
+
+**Next:** Do not push unless asked. Do not tag `v1.0.0-mvp`.
+
 
 
 

@@ -310,6 +310,27 @@ private fun TutorialStepSchematic(step: TutorialStep) {
                 drawLine(c.contralateralAmber, Offset(cx + 6.dp.toPx(), h * 0.62f), Offset(cx + 9.dp.toPx(), h * 0.88f), strokeWidth = 2.5.dp.toPx(), cap = StrokeCap.Round)
             }
 
+            "export_armature" -> {
+                val cx = w * 0.34f
+                drawCircle(c.inkPrimary, radius = 4.dp.toPx(), center = Offset(cx, h * 0.22f))
+                drawLine(c.inkPrimary, Offset(cx, h * 0.30f), Offset(cx, h * 0.62f), strokeWidth = 2.4.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(c.sagittalTeal, Offset(cx, h * 0.38f), Offset(cx - 26.dp.toPx(), h * 0.56f), strokeWidth = 2.4.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(c.contralateralAmber, Offset(cx, h * 0.38f), Offset(cx + 26.dp.toPx(), h * 0.56f), strokeWidth = 2.4.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(c.sagittalTeal, Offset(cx - 5.dp.toPx(), h * 0.62f), Offset(cx - 10.dp.toPx(), h * 0.88f), strokeWidth = 2.4.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(c.contralateralAmber, Offset(cx + 5.dp.toPx(), h * 0.62f), Offset(cx + 10.dp.toPx(), h * 0.88f), strokeWidth = 2.4.dp.toPx(), cap = StrokeCap.Round)
+                val boxW = w * 0.16f
+                val boxH = 16.dp.toPx()
+                val boxY = cy - boxH / 2f
+                listOf(c.sagittalTeal, c.contralateralAmber, c.inkSecondary).forEachIndexed { index, color ->
+                    drawRoundRect(
+                        color = color,
+                        topLeft = Offset(w * 0.62f, boxY + (index - 1) * (boxH + 6.dp.toPx())),
+                        size = Size(boxW, boxH),
+                        cornerRadius = CornerRadius(4.dp.toPx())
+                    )
+                }
+            }
+
             "pair_qr" -> {
                 // Hub QR finder square -> DNS-SD link -> Guest lens
                 val qrLeft = w * 0.24f

@@ -16,7 +16,7 @@ data class TutorialStep(
 )
 
 object TutorialCatalog {
-    const val revision: Int = 4
+    const val revision: Int = 6
 
     val steps: List<TutorialStep> = listOf(
         TutorialStep(
@@ -55,6 +55,13 @@ object TutorialCatalog {
             body = "In Single phone mode both cameras open at their widest view, and you can pinch or slide from Wide when framing smaller rooms.",
             actionHint = "MediaPipe Lite runs fastest for real-time feedback; switch models anytime in the top strip.",
             opens = UiDestination.RECORD
+        ),
+        TutorialStep(
+            id = "export_armature",
+            title = "Export a Blender armature",
+            body = "In Sessions, confirm the subject height and export a glTF armature, a BVH file, or a rig JSON.",
+            actionHint = "The glTF file stores quaternions so the shoulder does not lock.",
+            opens = UiDestination.SESSIONS
         ),
         TutorialStep(
             id = "sessions_3d",
