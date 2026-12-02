@@ -10,6 +10,7 @@ import com.kineticcap.mocap.domain.model.CalibrationProfile
 import com.kineticcap.mocap.domain.model.CaptureSession
 import com.kineticcap.mocap.domain.model.PipelineSettings
 import com.kineticcap.mocap.domain.model.PoseFrame
+import com.kineticcap.mocap.domain.model.Reconstruction
 import com.kineticcap.mocap.domain.model.SessionSummaryMetrics
 import com.kineticcap.mocap.domain.model.SimulatedMovementPreset
 import com.kineticcap.mocap.export.BvhExporter
@@ -96,6 +97,7 @@ class SessionRepository(
             drainer.rememberSettings(
                 SettingsSyncRecord(file.readText(), System.currentTimeMillis())
             )
+            drainIfSignedInAndOnline()
         }
     }
 
@@ -149,10 +151,15 @@ class SessionRepository(
         seeded
     }
 
-    suspend fun saveSession(session: CaptureSession) = withContext(Dispatchers.IO) {
+    suspend fun saveSession(session: CaptureSession, enqueueCloudSync: Boolean = true) = withContext(Dispatchers.IO) {
         val file = File(sessionsDir, "${session.id}.json")
         file.writeText(json.encodeToString(session))
-        runCatching { drainer.rememberSession(session.toSyncRecord(System.currentTimeMillis())) }
+        if (enqueueCloudSync) {
+            runCatching {
+                drainer.rememberSession(session.toSyncRecord(System.currentTimeMillis()))
+                drainIfSignedInAndOnline()
+            }
+        }
     }
 
     suspend fun deleteSession(sessionId: String) = withContext(Dispatchers.IO) {
@@ -161,7 +168,15 @@ class SessionRepository(
             val existing = drainerLetSession(sessionId)
             if (existing != null) {
                 drainer.rememberSession(existing.copy(deleted = true, updatedAtEpochMs = System.currentTimeMillis()))
+                drainIfSignedInAndOnline()
             }
+        }
+    }
+
+    private suspend fun drainIfSignedInAndOnline() {
+        val gateway = FirebaseSyncGateway(context)
+        if (gateway.configured() && gateway.uid() != null && gateway.online()) {
+            drainCloud(online = true)
         }
     }
 
@@ -187,6 +202,8 @@ class SessionRepository(
             } else {
                 null
             }
+            val reconEnum = runCatching { Reconstruction.valueOf(record.reconstruction) }
+                .getOrDefault(Reconstruction.Monocular)
             val base = existing ?: CaptureSession(
                 id = record.id,
                 title = record.title,
@@ -200,7 +217,9 @@ class SessionRepository(
                 summaryMetrics = SessionSummaryMetrics(
                     peakKneeFlexionRight = record.peakKneeFlexionRight,
                     peakKneeFlexionLeft = record.peakKneeFlexionLeft
-                )
+                ),
+                reconstruction = reconEnum,
+                trialId = record.trialId
             )
             val updated = base.copy(
                 title = record.title,
@@ -213,7 +232,9 @@ class SessionRepository(
                 summaryMetrics = base.summaryMetrics.copy(
                     peakKneeFlexionRight = record.peakKneeFlexionRight,
                     peakKneeFlexionLeft = record.peakKneeFlexionLeft
-                )
+                ),
+                reconstruction = reconEnum,
+                trialId = record.trialId ?: base.trialId
             )
             file.writeText(json.encodeToString(updated))
         }
@@ -381,7 +402,9 @@ class SessionRepository(
         modelName = modelName,
         peakKneeFlexionRight = summaryMetrics.peakKneeFlexionRight,
         peakKneeFlexionLeft = summaryMetrics.peakKneeFlexionLeft,
-        updatedAtEpochMs = now
+        updatedAtEpochMs = now,
+        trialId = trialId,
+        reconstruction = reconstruction.name
     )
 
     companion object {

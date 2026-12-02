@@ -22,6 +22,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -110,10 +111,54 @@ class AccountSyncTest {
 
     @Test
     fun guideExplainsSignInOfflineAndTheSecondDevice() {
-        val text = TutorialCatalog.steps.joinToString("\n") { it.title + " " + it.body }
+        val text = TutorialCatalog.steps.joinToString("\n") { it.title + " " + it.body + " " + it.actionHint }
         assertTrue(text.contains("sign in with email"))
         assertTrue(text.contains("The app works offline"))
         assertTrue(text.contains("another device signed into the same account sees the sessions"))
+        assertTrue(text.contains("QR code"))
+    }
+
+    @Test
+    fun twoPhoneDltMetadataSyncsViaOutboxWhileGuestBackupStaysLocalOnly() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext(),
+            KineticDatabase::class.java
+        ).allowMainThreadQueries().build()
+        val store = RoomAccountStore(db.accountDao())
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val repo = SessionRepository(context, store)
+
+        val sharedTrialId = "770e8400-e29b-41d4-a716-446655440000"
+        val guestLocalTake = CaptureSession(
+            id = "guest-local-monocular",
+            title = "Deep Squat (guest view)",
+            activityTag = "Deep Squat",
+            createdAtEpochMs = 2_000L,
+            durationMs = 1_500L,
+            fps = 30f,
+            frameCount = 45,
+            modelName = "MediaPipe Pose Lite",
+            calibration = CalibrationProfile(),
+            summaryMetrics = SessionSummaryMetrics(peakKneeFlexionRight = 82f, peakKneeFlexionLeft = 80f),
+            reconstruction = com.kineticcap.mocap.domain.model.Reconstruction.Monocular,
+            trialId = sharedTrialId
+        )
+        repo.saveSession(guestLocalTake, enqueueCloudSync = false)
+        assertTrue(File(context.filesDir, "sessions/guest-local-monocular.json").exists())
+        assertNull("Guest monocular take must not enqueue duplicate cloud row", store.session("guest-local-monocular"))
+
+        val hub3dSession = guestLocalTake.copy(
+            id = sharedTrialId,
+            title = "Deep Squat (3D Triangulated)",
+            modelName = "Two-phone DLT",
+            reconstruction = com.kineticcap.mocap.domain.model.Reconstruction.TwoPhoneDlt
+        )
+        repo.saveSession(hub3dSession, enqueueCloudSync = true)
+        val syncedRow = store.session(sharedTrialId)
+        assertNotNull(syncedRow)
+        assertEquals("TwoPhoneDlt", syncedRow?.reconstruction)
+        assertEquals(sharedTrialId, syncedRow?.trialId)
+        db.close()
     }
 
     @Test

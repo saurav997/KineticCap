@@ -24,7 +24,9 @@ data class SessionRow(
     val peakKneeFlexionRight: Float,
     val peakKneeFlexionLeft: Float,
     val updatedAtEpochMs: Long,
-    val deleted: Boolean
+    val deleted: Boolean,
+    val trialId: String? = null,
+    val reconstruction: String = "Monocular"
 )
 
 @Entity(tableName = "sync_settings")
@@ -92,7 +94,7 @@ interface AccountDao {
 
 @Database(
     entities = [SessionRow::class, SettingsRow::class, OwnerRow::class, OutboxRow::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class KineticDatabase : RoomDatabase() {
@@ -134,7 +136,9 @@ class RoomAccountStore(private val dao: AccountDao) : AccountStore {
                 peakKneeFlexionRight = record.peakKneeFlexionRight,
                 peakKneeFlexionLeft = record.peakKneeFlexionLeft,
                 updatedAtEpochMs = record.updatedAtEpochMs,
-                deleted = record.deleted
+                deleted = record.deleted,
+                trialId = record.trialId,
+                reconstruction = record.reconstruction
             )
         )
     }
@@ -180,7 +184,7 @@ class RoomAccountStore(private val dao: AccountDao) : AccountStore {
 
 private fun SessionRow.toRecord() = SessionSyncRecord(
     id, title, activityTag, createdAtEpochMs, durationMs, fps, frameCount, modelName,
-    peakKneeFlexionRight, peakKneeFlexionLeft, updatedAtEpochMs, deleted
+    peakKneeFlexionRight, peakKneeFlexionLeft, updatedAtEpochMs, deleted, trialId, reconstruction
 )
 
 private fun OutboxRow.toEntry() = OutboxEntry(

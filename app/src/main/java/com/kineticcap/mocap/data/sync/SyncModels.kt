@@ -19,7 +19,9 @@ data class SessionSyncRecord(
     val peakKneeFlexionRight: Float,
     val peakKneeFlexionLeft: Float,
     val updatedAtEpochMs: Long,
-    val deleted: Boolean = false
+    val deleted: Boolean = false,
+    val trialId: String? = null,
+    val reconstruction: String = "Monocular"
 )
 
 @Serializable
