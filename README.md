@@ -91,12 +91,12 @@ This repository does not yet contain a LICENSE file. Treat the license as unset 
 
 ## Not finished
 
-These are not shipped:
+These are not finished and are not shipped:
 
-- trained marker augmenter
-- real OpenSim scale and IK
-- session video
+- trained marker augmenter is not finished.
+- real OpenSim scale and IK is not finished.
+- session video is not finished.
 
 ## Wayfinder notes
 
-- 2026-12-02: README lists the shipped studio, generated pictures of a person using it, and the unfinished items above. Every Wayfinder invocation now updates this file in the same pass as `.wayfinder/log.md`.
+- 2026-12-02 02:40 — README pictures and a Wayfinder rule that updates it. Rewrote the README from the shipped feature list and required every Wayfinder invocation to update that README with the log.

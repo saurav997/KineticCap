@@ -206,7 +206,7 @@
 - README sections follow `readme-blueprint-generator` (github/awesome-copilot, 9.8K installs). This repo has no `.github/copilot` docs, so the sections were filled from source.
 - Generated pictures live in `docs/readme/`: Record with a teal and amber armature, plus Setup, Sessions, Guide, and Settings.
 - `.cursor/skills/wayfinder/SKILL.md` now says every invocation updates `README.md` in the same pass as `.wayfinder/log.md`.
-- Unfinished, and described as unfinished: trained marker augmenter, real OpenSim scale and IK, session video.
+- Unfinished, and described as unfinished in README `## Not finished` and `## Wayfinder notes` (2026-12-02 02:40): trained marker augmenter, real OpenSim scale and IK, session video.
 
 **Next:** Keep the README note in the same edit as the next log entry. Do not push unless asked.
 
