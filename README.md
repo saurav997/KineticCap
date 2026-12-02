@@ -55,6 +55,8 @@ The in-app guide lists the gestures and grows when a feature ships (`TutorialCat
 
 The opening plays on every launch. The ring eases down and the name walks into the spot it left.
 
+Settings lets a person create an account with email and a password. Room on the phone is the copy that recording uses. With no network, and with no Firebase file, capture still works. Offline writes wait in an outbox and sync when the phone is online. A second signed-in device receives session metadata, settings, and the lightweight knee result. The Settings screen shows whether the phone is offline with changes waiting, syncing, or synced.
+
 ![A person squatting while Record draws a teal and amber joint armature](docs/readme/record.jpg)
 
 ![A person using Setup, with height, mass, and a standing preview](docs/readme/setup.jpg)
@@ -100,3 +102,4 @@ These are not finished and are not shipped:
 ## Wayfinder notes
 
 - 2026-12-02 02:40 — README pictures and a Wayfinder rule that updates it. Rewrote the README from the shipped feature list and required every Wayfinder invocation to update that README with the log.
+- 2026-12-02 03:20 — Email accounts sync through an offline outbox. Room is the local copy. Firebase skills and android-battery-optimizer were not on the quality bar, so the local Wayfinder logger and the repo workflow runner were used. The six roles continued their predecessors and were told to read the latest Wayfinder entries first.

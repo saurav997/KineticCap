@@ -15,10 +15,20 @@ import com.kineticcap.mocap.export.BvhExporter
 import com.kineticcap.mocap.export.CsvExporter
 import com.kineticcap.mocap.export.JsonSessionExporter
 import com.kineticcap.mocap.export.MotExporter
+import com.kineticcap.mocap.data.sync.FirebaseSyncGateway
+import com.kineticcap.mocap.data.sync.KineticDatabase
+import com.kineticcap.mocap.data.sync.OutboxDrainer
+import com.kineticcap.mocap.data.sync.RoomAccountStore
+import com.kineticcap.mocap.data.sync.SessionSyncRecord
+import com.kineticcap.mocap.data.sync.SettingsSyncRecord
+import com.kineticcap.mocap.data.sync.syncPhase
+import com.kineticcap.mocap.data.sync.syncStatusLabel
 import com.kineticcap.mocap.export.TrcExporter
 import com.kineticcap.mocap.ml.BiomechanicalReferenceSimulator
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
@@ -54,6 +64,10 @@ class SessionRepository(private val context: Context) {
         prettyPrint = false
     }
 
+    private val drainer: OutboxDrainer by lazy {
+        OutboxDrainer(RoomAccountStore(KineticDatabase.get(context).accountDao()))
+    }
+
     private val sessionsDir: File get() = File(context.filesDir, "sessions").apply { mkdirs() }
     private val exportsDir: File get() = File(context.filesDir, "exports").apply { mkdirs() }
     private val configDir: File get() = File(context.filesDir, "config").apply { mkdirs() }
@@ -68,6 +82,11 @@ class SessionRepository(private val context: Context) {
     suspend fun saveSettings(settings: PipelineSettings) = withContext(Dispatchers.IO) {
         val file = File(configDir, "pipeline_settings.json")
         file.writeText(json.encodeToString(settings))
+        runCatching {
+            drainer.rememberSettings(
+                SettingsSyncRecord(file.readText(), System.currentTimeMillis())
+            )
+        }
     }
 
     suspend fun loadCalibration(): CalibrationProfile = withContext(Dispatchers.IO) {
@@ -114,10 +133,47 @@ class SessionRepository(private val context: Context) {
     suspend fun saveSession(session: CaptureSession) = withContext(Dispatchers.IO) {
         val file = File(sessionsDir, "${session.id}.json")
         file.writeText(json.encodeToString(session))
+        runCatching { drainer.rememberSession(session.toSyncRecord(System.currentTimeMillis())) }
     }
 
     suspend fun deleteSession(sessionId: String) = withContext(Dispatchers.IO) {
         File(sessionsDir, "$sessionId.json").delete()
+        runCatching {
+            val existing = drainerLetSession(sessionId)
+            if (existing != null) {
+                drainer.rememberSession(existing.copy(deleted = true, updatedAtEpochMs = System.currentTimeMillis()))
+            }
+        }
+    }
+
+    suspend fun drainCloud(online: Boolean) = withContext(Dispatchers.IO) {
+        val gateway = FirebaseSyncGateway(context)
+        val uid = gateway.uid()
+        val canSend = online && gateway.configured() && uid != null
+        drainer.drain(System.currentTimeMillis(), canSend) { entry ->
+            suspendCancellableCoroutine { cont ->
+                gateway.push(uid!!, entry) { ok ->
+                    if (cont.isActive) cont.resume(ok)
+                }
+            }
+        }
+    }
+
+    suspend fun syncStatusLabel(): String = withContext(Dispatchers.IO) {
+        val gateway = FirebaseSyncGateway(context)
+        val pending = runCatching { KineticDatabase.get(context).accountDao().outboxCount() }.getOrDefault(0)
+        syncStatusLabel(
+            syncPhase(
+                configured = gateway.configured(),
+                signedIn = gateway.uid() != null,
+                pending = pending,
+                syncing = false
+            )
+        )
+    }
+
+    private suspend fun drainerLetSession(sessionId: String): SessionSyncRecord? {
+        return RoomAccountStore(KineticDatabase.get(context).accountDao()).session(sessionId)
     }
 
     suspend fun exportSessionToFile(
@@ -230,6 +286,20 @@ class SessionRepository(private val context: Context) {
             previewSnippet = preview
         )
     }
+
+    private fun CaptureSession.toSyncRecord(now: Long) = SessionSyncRecord(
+        id = id,
+        title = title,
+        activityTag = activityTag,
+        createdAtEpochMs = createdAtEpochMs,
+        durationMs = durationMs,
+        fps = fps,
+        frameCount = frameCount,
+        modelName = modelName,
+        peakKneeFlexionRight = summaryMetrics.peakKneeFlexionRight,
+        peakKneeFlexionLeft = summaryMetrics.peakKneeFlexionLeft,
+        updatedAtEpochMs = now
+    )
 
     private fun sessionSlug(session: CaptureSession): String =
         session.title

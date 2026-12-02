@@ -15,7 +15,7 @@ data class TutorialStep(
 )
 
 object TutorialCatalog {
-    const val revision: Int = 2
+    const val revision: Int = 3
 
     val steps: List<TutorialStep> = listOf(
         TutorialStep(
@@ -53,6 +53,24 @@ object TutorialCatalog {
             title = "Widen the frame",
             body = "Pinch the picture, or slide from Wide toward a closer view. Both cameras open at the widest view they can make.",
             opens = UiDestination.RECORD
+        ),
+        TutorialStep(
+            id = "signin",
+            title = "Create an account",
+            body = "Open Settings and sign in with email and a password, or create an account if this is your first phone.",
+            opens = UiDestination.SETTINGS
+        ),
+        TutorialStep(
+            id = "offline",
+            title = "Keep recording offline",
+            body = "The app works offline. A session you save with no network stays on this phone until it can sync.",
+            opens = UiDestination.RECORD
+        ),
+        TutorialStep(
+            id = "multidevice",
+            title = "Open your other device",
+            body = "After sync, another device signed into the same account sees the sessions.",
+            opens = UiDestination.SESSIONS
         ),
         TutorialStep(
             id = "guide",

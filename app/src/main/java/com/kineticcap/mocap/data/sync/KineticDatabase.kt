@@ -1,0 +1,188 @@
+package com.kineticcap.mocap.data.sync
+
+import android.content.Context
+import androidx.room.Dao
+import androidx.room.Database
+import androidx.room.Entity
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import androidx.room.Room
+import androidx.room.RoomDatabase
+
+@Entity(tableName = "sync_sessions")
+data class SessionRow(
+    @PrimaryKey val id: String,
+    val title: String,
+    val activityTag: String,
+    val createdAtEpochMs: Long,
+    val durationMs: Long,
+    val fps: Float,
+    val frameCount: Int,
+    val modelName: String,
+    val peakKneeFlexionRight: Float,
+    val peakKneeFlexionLeft: Float,
+    val updatedAtEpochMs: Long,
+    val deleted: Boolean
+)
+
+@Entity(tableName = "sync_settings")
+data class SettingsRow(
+    @PrimaryKey val id: Int = 1,
+    val settingsJson: String,
+    val updatedAtEpochMs: Long
+)
+
+@Entity(tableName = "sync_owner")
+data class OwnerRow(
+    @PrimaryKey val id: Int = 1,
+    val uid: String
+)
+
+@Entity(tableName = "sync_outbox")
+data class OutboxRow(
+    @PrimaryKey val id: String,
+    val kind: String,
+    val entityId: String,
+    val payloadJson: String,
+    val enqueuedAtEpochMs: Long,
+    val attemptCount: Int,
+    val nextAttemptAtEpochMs: Long
+)
+
+@Dao
+interface AccountDao {
+    @Query("SELECT uid FROM sync_owner WHERE id = 1")
+    suspend fun ownerUid(): String?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun setOwner(row: OwnerRow)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSession(row: SessionRow)
+
+    @Query("SELECT * FROM sync_sessions WHERE id = :id")
+    suspend fun session(id: String): SessionRow?
+
+    @Query("SELECT * FROM sync_sessions ORDER BY createdAtEpochMs DESC")
+    suspend fun allSessions(): List<SessionRow>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSettings(row: SettingsRow)
+
+    @Query("SELECT * FROM sync_settings WHERE id = 1")
+    suspend fun settings(): SettingsRow?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun enqueue(row: OutboxRow)
+
+    @Query("SELECT * FROM sync_outbox WHERE nextAttemptAtEpochMs <= :now ORDER BY enqueuedAtEpochMs ASC, id ASC")
+    suspend fun pending(now: Long): List<OutboxRow>
+
+    @Query("SELECT COUNT(*) FROM sync_outbox")
+    suspend fun outboxCount(): Int
+
+    @Query("DELETE FROM sync_outbox WHERE id = :id")
+    suspend fun remove(id: String)
+
+    @Query("UPDATE sync_outbox SET attemptCount = :attemptCount, nextAttemptAtEpochMs = :nextAt WHERE id = :id")
+    suspend fun reschedule(id: String, attemptCount: Int, nextAt: Long)
+}
+
+@Database(
+    entities = [SessionRow::class, SettingsRow::class, OwnerRow::class, OutboxRow::class],
+    version = 1,
+    exportSchema = false
+)
+abstract class KineticDatabase : RoomDatabase() {
+    abstract fun accountDao(): AccountDao
+
+    companion object {
+        @Volatile private var instance: KineticDatabase? = null
+
+        fun get(context: Context): KineticDatabase {
+            return instance ?: synchronized(this) {
+                instance ?: Room.databaseBuilder(
+                    context.applicationContext,
+                    KineticDatabase::class.java,
+                    "kinetic_account.db"
+                ).fallbackToDestructiveMigration(dropAllTables = true).build().also { instance = it }
+            }
+        }
+    }
+}
+
+class RoomAccountStore(private val dao: AccountDao) : AccountStore {
+    override suspend fun ownerUid(): String = dao.ownerUid().orEmpty()
+
+    override suspend fun setOwnerUid(uid: String) {
+        dao.setOwner(OwnerRow(uid = uid))
+    }
+
+    override suspend fun upsertSession(record: SessionSyncRecord) {
+        dao.upsertSession(
+            SessionRow(
+                id = record.id,
+                title = record.title,
+                activityTag = record.activityTag,
+                createdAtEpochMs = record.createdAtEpochMs,
+                durationMs = record.durationMs,
+                fps = record.fps,
+                frameCount = record.frameCount,
+                modelName = record.modelName,
+                peakKneeFlexionRight = record.peakKneeFlexionRight,
+                peakKneeFlexionLeft = record.peakKneeFlexionLeft,
+                updatedAtEpochMs = record.updatedAtEpochMs,
+                deleted = record.deleted
+            )
+        )
+    }
+
+    override suspend fun session(id: String): SessionSyncRecord? = dao.session(id)?.toRecord()
+
+    override suspend fun allSessions(): List<SessionSyncRecord> = dao.allSessions().map { it.toRecord() }
+
+    override suspend fun upsertSettings(record: SettingsSyncRecord) {
+        dao.upsertSettings(SettingsRow(settingsJson = record.settingsJson, updatedAtEpochMs = record.updatedAtEpochMs))
+    }
+
+    override suspend fun settings(): SettingsSyncRecord? {
+        val row = dao.settings() ?: return null
+        return SettingsSyncRecord(row.settingsJson, row.updatedAtEpochMs)
+    }
+
+    override suspend fun enqueue(entry: OutboxEntry) {
+        dao.enqueue(
+            OutboxRow(
+                id = entry.id,
+                kind = entry.kind,
+                entityId = entry.entityId,
+                payloadJson = entry.payloadJson,
+                enqueuedAtEpochMs = entry.enqueuedAtEpochMs,
+                attemptCount = entry.attemptCount,
+                nextAttemptAtEpochMs = entry.nextAttemptAtEpochMs
+            )
+        )
+    }
+
+    override suspend fun pending(nowEpochMs: Long): List<OutboxEntry> =
+        dao.pending(nowEpochMs).map { it.toEntry() }
+
+    override suspend fun removeOutbox(id: String) {
+        dao.remove(id)
+    }
+
+    override suspend fun reschedule(id: String, attemptCount: Int, nextAttemptAtEpochMs: Long) {
+        dao.reschedule(id, attemptCount, nextAttemptAtEpochMs)
+    }
+}
+
+private fun SessionRow.toRecord() = SessionSyncRecord(
+    id, title, activityTag, createdAtEpochMs, durationMs, fps, frameCount, modelName,
+    peakKneeFlexionRight, peakKneeFlexionLeft, updatedAtEpochMs, deleted
+)
+
+private fun OutboxRow.toEntry() = OutboxEntry(
+    id, kind, entityId, payloadJson, enqueuedAtEpochMs, attemptCount, nextAttemptAtEpochMs
+)

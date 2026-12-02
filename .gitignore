@@ -20,6 +20,7 @@ captures/
 Thumbs.db
 
 # Secrets & Signing Keys (NEVER COMMIT)
+app/google-services.json
 *.jks
 *.keystore
 *.pem

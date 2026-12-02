@@ -11,6 +11,8 @@ import androidx.lifecycle.viewModelScope
 import com.kineticcap.mocap.biomechanics.GravityAligner
 import com.kineticcap.mocap.biomechanics.JointAngleCalculator
 import com.kineticcap.mocap.camera.CameraPoseController
+import com.kineticcap.mocap.data.sync.AccountSyncWorker
+import com.kineticcap.mocap.data.sync.FirebaseSyncGateway
 import com.kineticcap.mocap.camera.CameraZoom
 import com.kineticcap.mocap.camera.DeviceSensorAndThermalMonitor
 import com.kineticcap.mocap.data.ExportFormat
@@ -62,7 +64,8 @@ data class MocapUiState(
     val isProcessingBackend: Boolean = false,
     val lastExportPreviewTitle: String? = null,
     val lastExportPreviewSnippet: String? = null,
-    val statusBannerMessage: String? = null
+    val statusBannerMessage: String? = null,
+    val syncStatusLabel: String = "Sync is not set up. Recording stays on this phone."
 )
 
 class MocapViewModel(application: Application) : AndroidViewModel(application) {
@@ -140,9 +143,11 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
                     settings = loadedSettings,
                     calibration = loadedCal,
                     sessions = sessions,
-                    selectedSession = sessions.firstOrNull()
+                    selectedSession = sessions.firstOrNull(),
+                    syncStatusLabel = repository.syncStatusLabel()
                 )
             }
+            AccountSyncWorker.ensure(appContext)
             kotlinx.coroutines.withContext(Dispatchers.Default) {
                 coordinator.configure(loadedSettings, loadedCal)
             }
@@ -527,6 +532,39 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
                 lastExportPreviewSnippet = null
             )
         }
+    }
+
+    fun createAccount(email: String, password: String) {
+        viewModelScope.launch {
+            val gateway = FirebaseSyncGateway(appContext)
+            val result = gateway.createAccount(email.trim(), password)
+            _uiState.update {
+                it.copy(
+                    syncStatusLabel = result.fold(
+                        onSuccess = { "Synced" },
+                        onFailure = { err -> err.message ?: "Could not create the account." }
+                    )
+                )
+            }
+            if (result.isSuccess) refreshSyncLabel()
+        }
+    }
+
+    fun signIn(email: String, password: String) {
+        viewModelScope.launch {
+            val result = FirebaseSyncGateway(appContext).signIn(email.trim(), password)
+            if (result.isSuccess) refreshSyncLabel()
+            else _uiState.update { it.copy(syncStatusLabel = result.exceptionOrNull()?.message ?: "Could not sign in.") }
+        }
+    }
+
+    fun signOut() {
+        FirebaseSyncGateway(appContext).signOut()
+        viewModelScope.launch { refreshSyncLabel() }
+    }
+
+    private suspend fun refreshSyncLabel() {
+        _uiState.update { it.copy(syncStatusLabel = repository.syncStatusLabel()) }
     }
 
     fun deleteSession(session: CaptureSession) {

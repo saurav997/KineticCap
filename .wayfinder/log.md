@@ -210,6 +210,23 @@
 
 **Next:** Keep the README note in the same edit as the next log entry. Do not push unless asked.
 
+## 2026-12-02 03:20 — Email sync, Room outbox, and the six-role handoff
+
+**Agent:** Orchestrator
+**Type:** feat
+**Summary:** Email accounts sync through an offline outbox. Room is the local copy. Firebase skills and android-battery-optimizer were not on the quality bar, so the local Wayfinder logger and the repo workflow runner were used. The six roles continued their predecessors and were told to read the latest Wayfinder entries first.
+
+**Details:**
+- Skills: `npx skills find` for Firebase and for Android battery returned no skill at or above 1K installs. `android-battery-optimizer` was not in the results. Closest used skills are this repo's Wayfinder logger and `.grok/workflows/kineticcap-e2e.rhai` for orchestration. `readme-blueprint-generator` (github/awesome-copilot, 9.8K installs) still governs the README sections.
+- Swarm, each continuing the named predecessor and required to read the latest Wayfinder entries before starting: Frontend Agent (predecessor: Frontend Agent), Backend / ML Pipeline Agent (predecessor: Backend / ML Pipeline Agent), CPU/GPU/Camera Optimization Agent (predecessor: CPU/GPU/Camera Optimization Agent), Science Researcher Agent (predecessor: Science Researcher Agent), Tester Agent (predecessor: Tester Agent), Battery Optimization Agent (new track; no battery skill qualified).
+- Schema: Firestore `users/{uid}/sessions/{id}` and `users/{uid}/settings/pipeline` store plain JSON (`SessionSyncRecord`, `SettingsSyncRecord`): id, title, activity tag, times, fps, frame count, model name, peak knee flexion left and right. Pose frames stay in the local JSON file. Room tables `sync_sessions`, `sync_settings`, `sync_outbox`, `sync_owner` are the local source of truth for that metadata. Rules in `firebase/firestore.rules` allow read and write only when `request.auth.uid == userId`.
+- Battery: `AccountSyncWorker` is a 15-minute WorkManager job that requires a network, uses exponential backoff from 30 seconds, and does not start the camera or a pose model. `SyncBackoff.runsCameraOrPose` is false.
+- Gaps: the human must follow `docs/FIREBASE_SETUP.md` and add `app/google-services.json`. Google Sign-In is not required. Storage rules exist but uploads are not required. No iOS app. Trained marker augmenter, real OpenSim scale and IK, and session video are not finished.
+- Tester Agent: `AccountSyncTest` drives `OutboxDrainer` and `RoomAccountStore` (offline hold, ordered drain, remote snapshot into Room, backoff, owner-only rules file, guide copy). Device signup was not claimed here; see the captured adb note in the same change.
+
+**Next:** Do not push. Re-run device signup only after `google-services.json` is in `app/`.
+
+
 
 
 

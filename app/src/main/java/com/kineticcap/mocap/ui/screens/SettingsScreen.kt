@@ -16,6 +16,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Slider
@@ -24,6 +25,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -43,8 +48,13 @@ fun SettingsScreen(
     onUpdateSettings: (PipelineSettings) -> Unit,
     onUpdateAnthropometrics: (heightCm: Float, massKg: Float) -> Unit,
     onPickOnnxModelFile: () -> Unit,
+    onCreateAccount: (String, String) -> Unit = { _, _ -> },
+    onSignIn: (String, String) -> Unit = { _, _ -> },
+    onSignOut: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
     val s = uiState.settings
     val cal = uiState.calibration
 
@@ -61,6 +71,32 @@ fun SettingsScreen(
             style = MaterialTheme.typography.headlineSmall,
             color = KineticPalette.CalibrationChalk
         )
+        Text(
+            text = uiState.syncStatusLabel,
+            style = MaterialTheme.typography.bodyMedium,
+            color = KineticPalette.CalibrationChalk
+        )
+        SettingsSectionCard(title = "Account") {
+            OutlinedTextField(
+                value = email,
+                onValueChange = { email = it },
+                label = { Text("Email") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            OutlinedTextField(
+                value = password,
+                onValueChange = { password = it },
+                label = { Text("Password") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { onCreateAccount(email, password) }) { Text("Create account") }
+                TextButton(onClick = { onSignIn(email, password) }) { Text("Sign in") }
+                TextButton(onClick = onSignOut) { Text("Sign out") }
+            }
+        }
 
         // Subject Anthropometrics Quick Control (synced with CalibrationProfile)
         SettingsSectionCard(title = "Subject anthropometrics") {
