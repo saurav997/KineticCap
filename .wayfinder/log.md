@@ -533,6 +533,123 @@
 
 **Next:** Do not commit unless asked.
 
+## 2026-12-03 — Record warns when the phone moves
+
+**Agent:** Frontend
+**Type:** feat
+**Summary:** Record shows whether the phone is still, using the gyroscope, and the session sync document carries that verdict.
+
+**Details:**
+- The research note `docs/research/opencap-parity/17-capture-qc.md` calls the gyroscope the check gravity cannot do, because a pan about vertical does not change the gravity vector.
+- A one-second window of about 2 degrees says "Hold the phone still." The saved session is WARN with "Camera moved". No gyroscope falls back to gravity and says so.
+- The verdict is inside the session payload and also written as `qcStatus` and `qcReasons` on `users/{uid}/sessions/{id}`. Owner-only rules are unchanged.
+- The guide step is `camera_still`.
+
+**Next:** Install on the phone once USB debugging is allowed. Do not commit unless asked.
+
+## 2026-12-03 — A pan stops a two-phone solve
+
+**Agent:** Backend
+**Type:** fix
+**Summary:** A gyroscope pan during a two-phone take is sent as a moved camera, so the hub refuses the solve.
+
+**Details:**
+- `camerasMovedForSolve` is true when gravity drifts more than 5° or the still check says "Camera moved".
+- The phone then writes a non-finite start gravity on the landmark stream. The existing solver already stops on that.
+- A phone with no gyroscope and a level rig can still solve. The guest says the hub will not solve a moved trial.
+
+**Next:** Leave the phone alone until the call ends. Do not commit unless asked.
+
+## 2026-12-03 — Record warns when the feet leave the frame
+
+**Agent:** Frontend
+**Type:** feat
+**Summary:** Record says "Feet out of view" from the pose already running, and a take that loses the feet is marked on the synced session.
+
+**Details:**
+- Ankles and heels must sit inside a 3% margin once a shoulder or hip is visible. An empty preview stays quiet.
+- No new sensor and no second model. The check runs on the landmarks each frame already has.
+- At least a tenth of the posed frames must lose the feet before the saved session gets the reason. That reason joins `qcReasons` on the existing Firebase session document.
+
+**Next:** Ready for the phone when the user connects it. Do not commit unless asked.
+
+## 2026-12-03 — Record warns before the device overheats
+
+**Agent:** Frontend
+**Type:** feat
+**Summary:** Record shows "Device hot" from the system's thermal forecast, and a hot take is marked on the synced session.
+
+**Details:**
+- `getThermalHeadroom` is read every five seconds, which is slower than the platform's once-a-second limit. A forecast of 0.85 or an already severe status shows the warning.
+- No new sensor and no second model. The existing thermal guard still drops the frame rate when the status is severe.
+- The reason "Device hot" joins `qcReasons` on the existing Firebase session document.
+
+**Next:** Ready for a device test when the user connects the tablet. Do not commit unless asked.
+
+## 2026-12-03 — Capture QC spec marks the shipped checks
+
+**Agent:** Docs
+**Type:** docs
+**Summary:** The capture quality spec now says which of its checks are in the app.
+
+**Details:**
+- `docs/research/opencap-parity/17-capture-qc.md` is partial. The gyroscope still check, the feet warning, and the device-hot warning are marked completed.
+- The rest of that spec stays not built. The other research notes stay "research, not built."
+
+**Next:** Do not commit unless asked.
+
+## 2026-12-03 — Record warns when the head leaves the frame
+
+**Agent:** Frontend
+**Type:** feat
+**Summary:** Record says "Head out of view" from the nose landmark the pose engine already produced.
+
+**Details:**
+- The nose must sit inside the same 3% margin as the feet once a shoulder or hip is visible. An empty preview stays quiet.
+- No new sensor and no second model. A take is marked when at least a tenth of its posed frames lose the head.
+- The reason joins `qcReasons` on the existing Firebase session document. The capture quality spec marks this check completed.
+
+**Next:** Ready for a device test when the user connects. Do not commit unless asked.
+
+## 2026-12-03 — Record watches light, frame rate, and length
+
+**Agent:** Frontend
+**Type:** feat
+**Summary:** Record warns when the room is dark or the pose rate drops, and a take stops at five minutes.
+
+**Details:**
+- The light sensor is read on change. Under 20 lux shows "Too dark." A tenth of the readings during a take saves that reason.
+- The live pose rate shows "Low frame rate." below 15 fps. The saved session uses the same line.
+- Five minutes stops the recording and says "Time limit reached, trial saved." The reasons join the existing Firebase session fields.
+
+**Next:** Ready for a device test when the user connects. Do not commit unless asked.
+
+## 2026-12-03 — Ten more capture warnings
+
+**Agent:** Frontend
+**Type:** feat
+**Summary:** Record now warns for shoulders, knees, distance, a blocked leg, phone tilt, aim, and a stalled frame. A single-phone take keeps one second of pre-roll, and Ready appears after one clear second.
+
+**Details:**
+- All ten use the pose, gravity, and timestamps already on the phone. No new model and no new high-rate sensor.
+- Saved reasons join `qcReasons` on the existing Firebase session. Ready is only a live word.
+- `docs/research/opencap-parity/17-capture-qc.md` lists every completed check.
+
+**Next:** Ready for a device test when the user connects. Do not commit unless asked.
+
+## 2026-12-03 — Capture warnings share one tally
+
+**Agent:** Backend
+**Type:** refactor
+**Summary:** The take counters reset and report through one tally, and the Record chips share one composable.
+
+**Details:**
+- `TakeTally` replaces the duplicated counter blocks on single-phone and two-phone start.
+- A confident toe outside the frame counts as feet out. A missing neutral pose is a warning on the same Firebase session fields.
+- `docs/research/STATUS.md` lists the capture checks that are done and the twelve feature specs that are not, including why image motion, a second person model, and cloud processing stay out.
+
+**Next:** Ready for a device test when the user connects. Do not commit unless asked.
+
 
 
 

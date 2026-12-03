@@ -125,3 +125,11 @@ These are not finished and are not shipped:
 - 2026-12-03 — On the tablet, Acceleration with g shows the device triad and a time span ending at 0, and Light names illuminance in lx on the same kind of scale.
 - 2026-12-03 — Turning the display keeps the Lab triad on the phone's hardware axes. Switching measurements clears the previous sample before the next sensor reports.
 - 2026-12-03 — A Lab sample stays with the sensor that produced it. Changing the measurement drops a reading that was already queued for the previous one.
+- 2026-12-03 — Record shows when the phone is still. A turn during the take is saved as camera moved and synced with the session. A two-phone solve stops when either phone moved.
+- 2026-12-03 — Record says Feet out of view when the ankles leave the picture. The warning uses the pose already running, and the saved session syncs that reason.
+- 2026-12-03 — Record says Device hot before the frame rate drops. The forecast is read every few seconds, and a hot take is synced with the session.
+- 2026-12-03 — The capture quality spec marks the gyroscope still check, the feet warning, and the device-hot warning as completed.
+- 2026-12-03 — Record says Head out of view when the nose leaves the picture. The warning uses the pose already running, and the saved session syncs that reason.
+- 2026-12-03 — Record says Too dark under 20 lux and Low frame rate under 15 fps. A take stops at five minutes, and those reasons sync with the session.
+- 2026-12-03 — Record also warns for shoulders, knees, distance, a blocked leg, phone tilt, aim, and a stalled frame. Ready appears when those are clear, and a single-phone take keeps one second from before Record.
+- 2026-12-03 — Capture warnings share one tally and one chip style. `docs/research/STATUS.md` lists what is done and what stays out because of battery, a missing lab, or cloud cost.
