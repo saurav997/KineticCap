@@ -10,6 +10,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Entity(tableName = "sync_sessions")
 data class SessionRow(
@@ -26,7 +28,9 @@ data class SessionRow(
     val updatedAtEpochMs: Long,
     val deleted: Boolean,
     val trialId: String? = null,
-    val reconstruction: String = "Monocular"
+    val reconstruction: String = "Monocular",
+    val qcStatus: String = "PASS",
+    val qcReasons: String = ""
 )
 
 @Entity(tableName = "sync_settings")
@@ -94,7 +98,7 @@ interface AccountDao {
 
 @Database(
     entities = [SessionRow::class, SettingsRow::class, OwnerRow::class, OutboxRow::class],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class KineticDatabase : RoomDatabase() {
@@ -109,7 +113,9 @@ abstract class KineticDatabase : RoomDatabase() {
                     context.applicationContext,
                     KineticDatabase::class.java,
                     "kinetic_account.db"
-                ).fallbackToDestructiveMigration(dropAllTables = true).build().also { instance = it }
+                ).addMigrations(MIGRATION_2_3)
+                    .fallbackToDestructiveMigration(dropAllTables = true)
+                    .build().also { instance = it }
             }
         }
     }
@@ -138,7 +144,9 @@ class RoomAccountStore(private val dao: AccountDao) : AccountStore {
                 updatedAtEpochMs = record.updatedAtEpochMs,
                 deleted = record.deleted,
                 trialId = record.trialId,
-                reconstruction = record.reconstruction
+                reconstruction = record.reconstruction,
+                qcStatus = record.qcStatus,
+                qcReasons = reasonsToText(record.qcReasons)
             )
         )
     }
@@ -182,9 +190,17 @@ class RoomAccountStore(private val dao: AccountDao) : AccountStore {
     }
 }
 
+private val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE sync_sessions ADD COLUMN qcStatus TEXT NOT NULL DEFAULT 'PASS'")
+        db.execSQL("ALTER TABLE sync_sessions ADD COLUMN qcReasons TEXT NOT NULL DEFAULT ''")
+    }
+}
+
 private fun SessionRow.toRecord() = SessionSyncRecord(
     id, title, activityTag, createdAtEpochMs, durationMs, fps, frameCount, modelName,
-    peakKneeFlexionRight, peakKneeFlexionLeft, updatedAtEpochMs, deleted, trialId, reconstruction
+    peakKneeFlexionRight, peakKneeFlexionLeft, updatedAtEpochMs, deleted, trialId, reconstruction,
+    qcStatus, reasonsFromText(qcReasons)
 )
 
 private fun OutboxRow.toEntry() = OutboxEntry(

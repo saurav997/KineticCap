@@ -430,7 +430,9 @@ class SessionRepository(
         peakKneeFlexionLeft = summaryMetrics.peakKneeFlexionLeft,
         updatedAtEpochMs = now,
         trialId = trialId,
-        reconstruction = reconstruction.name
+        reconstruction = reconstruction.name,
+        qcStatus = qcStatus,
+        qcReasons = qcReasons
     )
 
     companion object {

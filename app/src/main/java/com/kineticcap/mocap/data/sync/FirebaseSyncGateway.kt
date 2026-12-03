@@ -146,7 +146,14 @@ class FirebaseSyncGateway(private val context: Context) {
                 return
             }
         }
-        doc.set(mapOf("payload" to entry.payloadJson, "updatedAtEpochMs" to entry.enqueuedAtEpochMs))
+        val fields = linkedMapOf<String, Any>(
+            "payload" to entry.payloadJson,
+            "updatedAtEpochMs" to entry.enqueuedAtEpochMs
+        )
+        if (entry.kind == OutboxDrainer.KIND_SESSION) {
+            runCatching { fields.putAll(sessionCloudExtras(entry.payloadJson)) }
+        }
+        doc.set(fields)
             .addOnSuccessListener { onDone(true) }
             .addOnFailureListener { onDone(false) }
     }

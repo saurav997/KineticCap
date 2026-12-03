@@ -208,7 +208,9 @@ data class CaptureSession(
     val frameHeight: Int = 640,
     val videoFilePath: String? = null,
     val reconstruction: Reconstruction = Reconstruction.Monocular,
-    val trialId: String? = null
+    val trialId: String? = null,
+    val qcStatus: String = "PASS",
+    val qcReasons: List<String> = emptyList()
 )
 
 @Serializable
