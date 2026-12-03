@@ -16,7 +16,7 @@ data class TutorialStep(
 )
 
 object TutorialCatalog {
-    const val revision: Int = 7
+    const val revision: Int = 9
 
     val steps: List<TutorialStep> = listOf(
         TutorialStep(
@@ -69,6 +69,20 @@ object TutorialCatalog {
             body = "After Save, the hub triangulates a Two-phone DLT 3D skeleton in Sessions ready for waveform scrubbing and OpenSim TRC or MOT export.",
             actionHint = "After sync, another device signed into the same account sees the sessions.",
             opens = UiDestination.SESSIONS
+        ),
+        TutorialStep(
+            id = "lab_sensors",
+            title = "Measure with the Lab",
+            body = "Open Lab and play Acceleration with g. The x, y, and z values use the same units as a phone physics lab.",
+            actionHint = "Lab stops when you return to Record so the pose camera is not running as well.",
+            opens = UiDestination.LAB
+        ),
+        TutorialStep(
+            id = "lab_attitude",
+            title = "Read the phone attitude",
+            body = "In Lab, play Attitude. Yaw, pitch, and roll show which way the phone is facing, in degrees.",
+            actionHint = "Yaw uses the rotation sensor and can drift. Inclination is pitch and roll from gravity only.",
+            opens = UiDestination.LAB
         ),
         TutorialStep(
             id = "account_offline",

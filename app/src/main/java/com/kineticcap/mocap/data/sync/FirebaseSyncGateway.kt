@@ -139,6 +139,8 @@ class FirebaseSyncGateway(private val context: Context) {
         val doc = when (entry.kind) {
             OutboxDrainer.KIND_SESSION -> db.collection("users").document(uid).collection("sessions").document(entry.entityId)
             OutboxDrainer.KIND_SETTINGS -> db.collection("users").document(uid).collection("settings").document("pipeline")
+            OutboxDrainer.KIND_LAB_PROJECT -> db.collection("users").document(uid).collection("labProjects").document(entry.entityId)
+            OutboxDrainer.KIND_LAB_RUN -> db.collection("users").document(uid).collection("labRuns").document(entry.entityId)
             else -> {
                 onDone(false)
                 return

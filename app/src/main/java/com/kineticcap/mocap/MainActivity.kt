@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
@@ -70,6 +71,7 @@ import com.kineticcap.mocap.ui.components.MocapTutorialOverlay
 import com.kineticcap.mocap.ui.components.OpeningRing
 import com.kineticcap.mocap.ui.components.TutorialModeContextBanner
 import com.kineticcap.mocap.ui.guide.TutorialCatalog
+import com.kineticcap.mocap.ui.screens.LabScreen
 import com.kineticcap.mocap.ui.screens.CalibrationScreen
 import com.kineticcap.mocap.ui.screens.CaptureStudioScreen
 import com.kineticcap.mocap.ui.screens.SessionsAndExportScreen
@@ -81,6 +83,7 @@ private val DestinationIcons: Map<UiDestination, ImageVector> = mapOf(
     UiDestination.RECORD to Icons.Default.Videocam,
     UiDestination.SETUP to Icons.Default.Straighten,
     UiDestination.SESSIONS to Icons.Default.Analytics,
+    UiDestination.LAB to Icons.Default.Speed,
     UiDestination.SETTINGS to Icons.Default.Tune
 )
 
@@ -225,7 +228,10 @@ fun KineticCapRootApp(viewModel: MocapViewModel = viewModel()) {
                         UiDestination.entries.forEach { dest ->
                             NavigationBarItem(
                                 selected = destination == dest,
-                                onClick = { destination = dest },
+                                onClick = {
+                                    if (dest != UiDestination.LAB) viewModel.stopLab()
+                                    destination = dest
+                                },
                                 icon = { Icon(DestinationIcons.getValue(dest), contentDescription = dest.label) },
                                 modifier = Modifier.testTag(dest.navTag),
                                 label = { Text(dest.label) },
@@ -257,7 +263,10 @@ fun KineticCapRootApp(viewModel: MocapViewModel = viewModel()) {
                         UiDestination.entries.forEach { dest ->
                             NavigationRailItem(
                                 selected = destination == dest,
-                                onClick = { destination = dest },
+                                onClick = {
+                                    if (dest != UiDestination.LAB) viewModel.stopLab()
+                                    destination = dest
+                                },
                                 icon = { Icon(DestinationIcons.getValue(dest), contentDescription = dest.label) },
                                 modifier = Modifier.testTag(dest.navTag),
                                 label = { Text(dest.label) },
@@ -338,6 +347,17 @@ fun KineticCapRootApp(viewModel: MocapViewModel = viewModel()) {
                                     }
                                 },
                                 modifier = Modifier.testTag(UiDestination.SESSIONS.screenTag)
+                            )
+
+                            UiDestination.LAB -> LabScreen(
+                                projects = com.kineticcap.mocap.lab.LabCatalog.builtIn,
+                                selectedId = uiState.labProjectId,
+                                lines = uiState.labLines,
+                                trace = uiState.labTrace,
+                                missing = uiState.labMissing,
+                                onPlay = { viewModel.playLab(it) },
+                                onStop = { viewModel.stopLab() },
+                                modifier = Modifier.testTag(UiDestination.LAB.screenTag)
                             )
 
                             UiDestination.SETTINGS -> SettingsScreen(

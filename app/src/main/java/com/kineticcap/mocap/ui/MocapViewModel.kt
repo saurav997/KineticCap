@@ -20,6 +20,8 @@ import com.kineticcap.mocap.data.sync.AccountSyncWorker
 import com.kineticcap.mocap.data.sync.CloudListenHandle
 import com.kineticcap.mocap.data.sync.FirebaseSyncGateway
 import com.kineticcap.mocap.data.sync.readableAuthError
+import com.kineticcap.mocap.lab.LabCatalog
+import com.kineticcap.mocap.lab.LabSensorHub
 import com.kineticcap.mocap.domain.model.CalibrationProfile
 import com.kineticcap.mocap.domain.model.CaptureSession
 import com.kineticcap.mocap.domain.model.LandmarkPoint
@@ -85,6 +87,10 @@ data class MocapUiState(
     val statusBannerMessage: String? = null,
     val syncStatusLabel: String = "Sync is not set up. Recording stays on this phone.",
     val accountEmail: String? = null,
+    val labProjectId: String? = null,
+    val labLines: List<Pair<String, String>> = emptyList(),
+    val labTrace: List<Float> = emptyList(),
+    val labMissing: String? = null,
     val twoPhone: TwoPhoneUiState = TwoPhoneUiState(),
     val navigateToDestinationSignal: UiDestination? = null
 )
@@ -121,6 +127,7 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
     private var playbackJob: Job? = null
     private var calibrationJob: Job? = null
     private var cloudListen: CloudListenHandle? = null
+    private val labHub by lazy { LabSensorHub(appContext) }
 
     private val twoPhoneCoordinator = TwoPhoneCoordinator(
         context = appContext,
@@ -180,7 +187,7 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
         onFrameAvailable = { rgba, w, h, tsMs, isMirrored ->
             lastCameraFrameElapsedMs = SystemClock.elapsedRealtime()
 
-            // ZXing runs strictly while the Guest QR scan screen is open (`doc/triangulation_spec.md` §8)
+            // ZXing runs strictly while the Guest QR scan screen is open (`docs/triangulation_spec.md` §8)
             if (_uiState.value.twoPhone.isScanningQr && (tsMs - lastQrScanMs.get()) >= 110L) {
                 lastQrScanMs.set(tsMs)
                 val scannedTrialId = QrPairingHelper.decodeJoinTrialIdFromRgba(rgba, w, h)
@@ -851,6 +858,22 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
             }
             syncSignedInAccount(gateway)
         }
+    }
+
+    fun playLab(projectId: String) {
+        val project = LabCatalog.byId(projectId) ?: return
+        _uiState.update { it.copy(labProjectId = projectId, labMissing = null, labLines = emptyList(), labTrace = emptyList()) }
+        labHub.start(project) { reading ->
+            _uiState.update { state ->
+                val trace = if (reading.trace.isNaN()) state.labTrace else (state.labTrace + reading.trace).takeLast(96)
+                state.copy(labLines = reading.lines, labMissing = reading.missing, labTrace = trace)
+            }
+        }
+    }
+
+    fun stopLab() {
+        labHub.stop()
+        _uiState.update { it.copy(labProjectId = null, labLines = emptyList(), labTrace = emptyList(), labMissing = null) }
     }
 
     fun signInWithGoogle(activityContext: android.content.Context) {

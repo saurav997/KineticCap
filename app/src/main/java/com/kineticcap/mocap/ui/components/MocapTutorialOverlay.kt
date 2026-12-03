@@ -222,7 +222,8 @@ fun TutorialModeContextBanner(
         }
         UiDestination.SETUP -> "Calibration checklist: Enter height & mass, set phone upright on a steady tripod, and hold a 3s neutral stance."
         UiDestination.SESSIONS -> "Replay & export: Drag the waveform to inspect bilateral symmetry, then export TRC or MOT for OpenSim."
-        UiDestination.SETTINGS -> "Tutorial mode is active. Sign in with email to keep sessions synced across devices even after offline capture."
+        UiDestination.LAB -> "Lab checklist: play Acceleration with g for m/s², or Attitude for yaw, pitch, and roll. Stop before Record."
+        UiDestination.SETTINGS -> "Tutorial mode is active. Sign in with email or Google to keep sessions synced across devices even after offline capture."
     }
 
     Row(

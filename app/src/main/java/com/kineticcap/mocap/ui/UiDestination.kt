@@ -12,5 +12,6 @@ enum class UiDestination(
     RECORD("Record", "nav_Record", "screen_Record"),
     SETUP("Setup", "nav_Setup", "screen_Setup"),
     SESSIONS("Sessions", "nav_Sessions", "screen_Sessions"),
+    LAB("Lab", "nav_Lab", "screen_Lab"),
     SETTINGS("Settings", "nav_Settings", "screen_Settings")
 }

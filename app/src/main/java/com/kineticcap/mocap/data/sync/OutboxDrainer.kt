@@ -97,5 +97,7 @@ class OutboxDrainer(
     companion object {
         const val KIND_SESSION = "session"
         const val KIND_SETTINGS = "settings"
+        const val KIND_LAB_PROJECT = "labProject"
+        const val KIND_LAB_RUN = "labRun"
     }
 }
