@@ -13,6 +13,7 @@ import com.kineticcap.mocap.domain.model.PoseFrame
 import com.kineticcap.mocap.domain.model.Reconstruction
 import com.kineticcap.mocap.domain.model.SessionSummaryMetrics
 import com.kineticcap.mocap.domain.model.SimulatedMovementPreset
+import com.kineticcap.mocap.domain.model.SyncPolicy
 import com.kineticcap.mocap.export.ArmatureExportConfig
 import com.kineticcap.mocap.export.BvhExporter
 import com.kineticcap.mocap.export.CsvExporter
@@ -135,7 +136,7 @@ class SessionRepository(
         if (existing.isNotEmpty()) {
             existing.forEach { session ->
                 runCatching {
-                    if (accountStore.session(session.id) == null) {
+                    if (session.syncPolicy == SyncPolicy.CLOUD && accountStore.session(session.id) == null) {
                         drainer.rememberSession(session.toSyncRecord(session.createdAtEpochMs))
                     }
                 }
@@ -158,14 +159,18 @@ class SessionRepository(
                 durationSec = 3.5f
             )
         )
-        seeded.forEach { saveSession(it) }
+        seeded.forEach { saveSession(it.copy(syncPolicy = SyncPolicy.DEMO), enqueueCloudSync = false) }
         seeded
     }
 
     suspend fun saveSession(session: CaptureSession, enqueueCloudSync: Boolean = true) = withContext(Dispatchers.IO) {
-        val file = File(sessionsDir, "${session.id}.json")
-        file.writeText(json.encodeToString(session))
-        if (enqueueCloudSync) {
+        val stored = when (session.syncPolicy) {
+            SyncPolicy.DEMO -> session
+            else -> session.copy(syncPolicy = if (enqueueCloudSync) SyncPolicy.CLOUD else SyncPolicy.LOCAL_ONLY)
+        }
+        val file = File(sessionsDir, "${stored.id}.json")
+        file.writeText(json.encodeToString(stored))
+        if (stored.syncPolicy == SyncPolicy.CLOUD) {
             runCatching {
                 drainer.rememberSession(session.toSyncRecord(System.currentTimeMillis()))
                 drainIfSignedInAndOnline()

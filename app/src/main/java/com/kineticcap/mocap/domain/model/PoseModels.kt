@@ -133,6 +133,9 @@ data class JointAngles(
 )
 
 @Serializable
+enum class PoseSource { LIVE, TWIN }
+
+@Serializable
 data class PoseFrame(
     val frameIndex: Int,
     val timestampMs: Long,
@@ -140,7 +143,8 @@ data class PoseFrame(
     val openCapMarkers43: List<AnatomicalMarker> = emptyList(),
     val jointAngles: JointAngles = JointAngles(),
     val meanConfidence: Float = 0f,
-    val inferenceLatencyMs: Float = 0f
+    val inferenceLatencyMs: Float = 0f,
+    val source: PoseSource = PoseSource.LIVE
 )
 
 @Serializable
@@ -210,8 +214,11 @@ data class CaptureSession(
     val reconstruction: Reconstruction = Reconstruction.Monocular,
     val trialId: String? = null,
     val qcStatus: String = "PASS",
-    val qcReasons: List<String> = emptyList()
+    val qcReasons: List<String> = emptyList(),
+    val syncPolicy: SyncPolicy = SyncPolicy.CLOUD
 )
+
+enum class SyncPolicy { CLOUD, LOCAL_ONLY, DEMO }
 
 @Serializable
 enum class PoseModelChoice(val displayName: String, val shortBadge: String, val subtitle: String) {

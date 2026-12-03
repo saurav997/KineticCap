@@ -54,7 +54,8 @@ data class OutboxRow(
     val payloadJson: String,
     val enqueuedAtEpochMs: Long,
     val attemptCount: Int,
-    val nextAttemptAtEpochMs: Long
+    val nextAttemptAtEpochMs: Long,
+    val ownerUid: String = ""
 )
 
 @Dao
@@ -83,8 +84,12 @@ interface AccountDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun enqueue(row: OutboxRow)
 
-    @Query("SELECT * FROM sync_outbox WHERE nextAttemptAtEpochMs <= :now ORDER BY enqueuedAtEpochMs ASC, id ASC")
-    suspend fun pending(now: Long): List<OutboxRow>
+    @Query(
+        "SELECT * FROM sync_outbox WHERE nextAttemptAtEpochMs <= :now AND " +
+            "(ownerUid = :owner OR (ownerUid = '' AND :owner = '')) " +
+            "ORDER BY enqueuedAtEpochMs ASC, id ASC"
+    )
+    suspend fun pending(now: Long, owner: String): List<OutboxRow>
 
     @Query("SELECT COUNT(*) FROM sync_outbox")
     suspend fun outboxCount(): Int
@@ -98,7 +103,7 @@ interface AccountDao {
 
 @Database(
     entities = [SessionRow::class, SettingsRow::class, OwnerRow::class, OutboxRow::class],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class KineticDatabase : RoomDatabase() {
@@ -113,7 +118,7 @@ abstract class KineticDatabase : RoomDatabase() {
                     context.applicationContext,
                     KineticDatabase::class.java,
                     "kinetic_account.db"
-                ).addMigrations(MIGRATION_2_3)
+                ).addMigrations(MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build().also { instance = it }
             }
@@ -173,13 +178,14 @@ class RoomAccountStore(private val dao: AccountDao) : AccountStore {
                 payloadJson = entry.payloadJson,
                 enqueuedAtEpochMs = entry.enqueuedAtEpochMs,
                 attemptCount = entry.attemptCount,
-                nextAttemptAtEpochMs = entry.nextAttemptAtEpochMs
+                nextAttemptAtEpochMs = entry.nextAttemptAtEpochMs,
+                ownerUid = entry.ownerUid
             )
         )
     }
 
     override suspend fun pending(nowEpochMs: Long): List<OutboxEntry> =
-        dao.pending(nowEpochMs).map { it.toEntry() }
+        dao.pending(nowEpochMs, ownerUid()).map { it.toEntry() }
 
     override suspend fun removeOutbox(id: String) {
         dao.remove(id)
@@ -187,6 +193,12 @@ class RoomAccountStore(private val dao: AccountDao) : AccountStore {
 
     override suspend fun reschedule(id: String, attemptCount: Int, nextAttemptAtEpochMs: Long) {
         dao.reschedule(id, attemptCount, nextAttemptAtEpochMs)
+    }
+}
+
+private val MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE sync_outbox ADD COLUMN ownerUid TEXT NOT NULL DEFAULT ''")
     }
 }
 
@@ -204,5 +216,5 @@ private fun SessionRow.toRecord() = SessionSyncRecord(
 )
 
 private fun OutboxRow.toEntry() = OutboxEntry(
-    id, kind, entityId, payloadJson, enqueuedAtEpochMs, attemptCount, nextAttemptAtEpochMs
+    id, kind, entityId, payloadJson, enqueuedAtEpochMs, attemptCount, nextAttemptAtEpochMs, ownerUid
 )

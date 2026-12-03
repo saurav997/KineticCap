@@ -90,6 +90,52 @@ class AccountSyncTest {
     }
 
     @Test
+    fun anotherAccountDoesNotSendTheFirstAccountsQueue() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext(),
+            KineticDatabase::class.java
+        ).allowMainThreadQueries().build()
+        val store = RoomAccountStore(db.accountDao())
+        val drainer = OutboxDrainer(store)
+        store.setOwnerUid("user-a")
+        drainer.rememberSession(sample("a", "Squat", 1_000L))
+        store.setOwnerUid("user-b")
+        val drained = drainer.drain(2_000L, online = true) { true }
+        assertEquals(0, drained.sentIds.size)
+        assertEquals(0, drained.waiting)
+        store.setOwnerUid("user-a")
+        val sent = drainer.drain(2_000L, online = true) { true }
+        assertEquals(1, sent.sentIds.size)
+        db.close()
+    }
+
+    @Test
+    fun aLocalOnlyTakeIsNotUploadedWhenTheListReloads() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        File(context.filesDir, "sessions").deleteRecursively()
+        val db = Room.inMemoryDatabaseBuilder(context, KineticDatabase::class.java)
+            .allowMainThreadQueries().build()
+        val store = RoomAccountStore(db.accountDao())
+        val repo = SessionRepository(context, store)
+        val guest = CaptureSession(
+            id = "guest-stays-local",
+            title = "Guest",
+            activityTag = "Squat",
+            createdAtEpochMs = 3_000L,
+            durationMs = 1_000L,
+            fps = 30f,
+            frameCount = 10,
+            modelName = "MediaPipe Pose Lite",
+            calibration = CalibrationProfile(),
+            summaryMetrics = SessionSummaryMetrics()
+        )
+        repo.saveSession(guest, enqueueCloudSync = false)
+        repo.loadAllSessions()
+        assertNull(store.session("guest-stays-local"))
+        db.close()
+    }
+
+    @Test
     fun statusLabelsDistinguishQueuedSyncingAndSynced() {
         val queued = syncStatusLabel(syncPhase(true, true, pending = 2, syncing = false))
         val syncing = syncStatusLabel(syncPhase(true, true, pending = 2, syncing = true))

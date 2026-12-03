@@ -2,7 +2,6 @@ package com.kineticcap.mocap.data.sync
 
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import java.util.UUID
 
 /**
  * The real queue. Tests call this class. They do not rebuild the queue.
@@ -16,13 +15,14 @@ class OutboxDrainer(
         store.upsertSession(record)
         store.enqueue(
             OutboxEntry(
-                id = UUID.randomUUID().toString(),
+                id = "$KIND_SESSION:${record.id}",
                 kind = KIND_SESSION,
                 entityId = record.id,
                 payloadJson = json.encodeToString(record),
                 enqueuedAtEpochMs = record.updatedAtEpochMs,
                 attemptCount = 0,
-                nextAttemptAtEpochMs = record.updatedAtEpochMs
+                nextAttemptAtEpochMs = record.updatedAtEpochMs,
+                ownerUid = store.ownerUid()
             )
         )
     }
@@ -31,13 +31,14 @@ class OutboxDrainer(
         store.upsertSettings(record)
         store.enqueue(
             OutboxEntry(
-                id = UUID.randomUUID().toString(),
+                id = "$KIND_SETTINGS:settings",
                 kind = KIND_SETTINGS,
                 entityId = "settings",
                 payloadJson = json.encodeToString(record),
                 enqueuedAtEpochMs = record.updatedAtEpochMs,
                 attemptCount = 0,
-                nextAttemptAtEpochMs = record.updatedAtEpochMs
+                nextAttemptAtEpochMs = record.updatedAtEpochMs,
+                ownerUid = store.ownerUid()
             )
         )
     }

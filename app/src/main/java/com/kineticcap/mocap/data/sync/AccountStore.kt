@@ -7,7 +7,8 @@ data class OutboxEntry(
     val payloadJson: String,
     val enqueuedAtEpochMs: Long,
     val attemptCount: Int,
-    val nextAttemptAtEpochMs: Long
+    val nextAttemptAtEpochMs: Long,
+    val ownerUid: String = ""
 )
 
 interface AccountStore {
