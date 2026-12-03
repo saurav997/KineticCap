@@ -61,7 +61,7 @@ sealed class MultiviewSolveOutcome {
 
 /**
  * On-device two-phone DLT triangulation, temporal velocity-correlation sync,
- * Essential-matrix relative pose recovery, and OpenSim metric axis alignment (`doc/triangulation_spec.md`).
+ * Essential-matrix relative pose recovery, and OpenSim metric axis alignment (`docs/triangulation_spec.md`).
  */
 object MultiviewTriangulator {
 
@@ -76,7 +76,7 @@ object MultiviewTriangulator {
     private val POSE_LANDMARKS = intArrayOf(11, 12, 23, 24, 27, 28)
 
     /**
-     * Computes pinhole camera matrix `K` per `doc/triangulation_spec.md` §6.1.
+     * Computes pinhole camera matrix `K` per `docs/triangulation_spec.md` §6.1.
      */
     fun computeCameraIntrinsics(
         focalLengthMm: Float,
@@ -142,7 +142,7 @@ object MultiviewTriangulator {
     }
 
     /**
-     * Multi-keypoint body velocity synchronization across shoulders, wrists, and ankles (`doc/triangulation_spec.md` §6.2).
+     * Multi-keypoint body velocity synchronization across shoulders, wrists, and ankles (`docs/triangulation_spec.md` §6.2).
      */
     fun synchronizeStreams(
         hub: PoseStreamSoA,
@@ -293,7 +293,7 @@ object MultiviewTriangulator {
     }
 
     /**
-     * Full end-to-end two-phone DLT session solver (`doc/triangulation_spec.md` §§6–7).
+     * Full end-to-end two-phone DLT session solver (`docs/triangulation_spec.md` §§6–7).
      */
     fun solveTwoPhoneTrial(
         trialId: String,

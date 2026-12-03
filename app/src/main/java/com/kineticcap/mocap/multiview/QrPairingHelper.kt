@@ -13,7 +13,7 @@ import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 
 /**
- * On-device QR code encoder & decoder powered by `com.google.zxing:core` (`doc/triangulation_spec.md` §8).
+ * On-device QR code encoder & decoder powered by `com.google.zxing:core` (`docs/triangulation_spec.md` §8).
  * Runs with zero network calls; decoding executes only while the Guest scan sheet is open.
  */
 object QrPairingHelper {

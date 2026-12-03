@@ -15,11 +15,11 @@ Because the receiving orchestrator and worker agents are **completely stateless*
 ### 0.1 Repository Path Map (Avoid Path Traps)
 - **Root workspace:** `c:\Users\saura\Downloads\OpenCap Android`
 - **This specification:** `docs/spec.md` (alongside `docs/readme/` and `docs/device_screens/`).
-- **Prior engineering specs (moved into `doc/` at commit `10d470a`):**
-  - `doc/Android_OpenCap_Spec.md` — System & ISB/OpenSim biomechanics contract
-  - `doc/triangulation_spec.md` — Shipped on-device Two-Phone QR + DNS-SD + `KC2V` + 4×4 Jacobi SVD DLT contract
-  - `doc/Master_Prompt_Cursor_Agents.md` — Original multi-agent bootstrap prompt
-  - `doc/FIREBASE_SETUP.md` — Optional cloud account sync setup
+- **Prior engineering specs (moved into `docs/` at commit `10d470a`):**
+  - `docs/Android_OpenCap_Spec.md` — System & ISB/OpenSim biomechanics contract
+  - `docs/triangulation_spec.md` — Shipped on-device Two-Phone QR + DNS-SD + `KC2V` + 4×4 Jacobi SVD DLT contract
+  - `docs/Master_Prompt_Cursor_Agents.md` — Original multi-agent bootstrap prompt
+  - `docs/FIREBASE_SETUP.md` — Optional cloud account sync setup
 - **Wayfinder continuity log (MANDATORY):**
   - Log file: `.wayfinder/log.md`
   - Skill rules: `.cursor/skills/wayfinder/SKILL.md` and `.agent/skills/wayfinder/SKILL.md`
@@ -363,7 +363,7 @@ Wave 1 — 4 Parallel, 100% File-Disjoint Agents (~3–5 min wall-clock):
   │           scripts/package_blender_addon.py
   │           scripts/test_blender_headless.py
   └── [Agent 4: Battery & Performance Optimization Agent] (parallel read/audit + micro-bench)
-        Owns: doc/ARMATURE_PERF_AND_BATTERY.md (or appends to doc/OPTIMIZATION_AND_PROFILING.md)
+        Owns: docs/ARMATURE_PERF_AND_BATTERY.md (or appends to docs/OPTIMIZATION_AND_PROFILING.md)
               Audits zero-allocation ByteBuffer/SoA export, verifies 0.0 ms capture-thread impact,
               and defines ADB battery/CPU/PSS assertions for Wave 3.
 
@@ -428,7 +428,7 @@ You are the Lead Continuity Orchestrator continuing the KineticCap Android Marke
 1. Read `docs/spec.md` in full — it is your single source of truth containing verified file paths, mathematical equations, binary `.glb`/`.bvh`/`.rig.json` schemas, Blender 5.2.2 LTS Slotted Action rules, and test gates.
 2. Read `.cursor/skills/wayfinder/SKILL.md` (and `.agent/skills/wayfinder/SKILL.md`) plus the last 120 lines of `.wayfinder/log.md` and `README.md`.
    - **CRITICAL RULE:** Every update to `.wayfinder/log.md` MUST update `README.md` (`## Wayfinder notes` + any changed feature/stack prose) in the exact same pass (`ReadmeAndWayfinderSkillTest` enforces this).
-   - Note that prior specs live in `doc/` (`doc/Android_OpenCap_Spec.md`, `doc/triangulation_spec.md`), ADB is at `C:\Users\saura\AppData\Local\Android\Sdk\platform-tools\adb.exe` (connected tablet `SM_X406B`, serial `R5GL70YS0LX`), and Blender 5.2.2 LTS is installed at `C:\Program Files\Blender Foundation\Blender 5.2\blender.exe` (where `action.fcurves` is removed in favor of Slotted Actions — follow `docs/spec.md` §5.2!).
+   - Note that prior specs live in `docs/` (`docs/Android_OpenCap_Spec.md`, `docs/triangulation_spec.md`), ADB is at `C:\Users\saura\AppData\Local\Android\Sdk\platform-tools\adb.exe` (connected tablet `SM_X406B`, serial `R5GL70YS0LX`), and Blender 5.2.2 LTS is installed at `C:\Program Files\Blender Foundation\Blender 5.2\blender.exe` (where `action.fcurves` is removed in favor of Slotted Actions — follow `docs/spec.md` §5.2!).
 3. Discover any available local/harness skills (`/find-skills` if supported), then log your Wave 0 kickoff summary in `.wayfinder/log.md` + `README.md`.
 
 ### Multi-Agent Execution Plan (Follow `docs/spec.md` §6.2 Waves Strictly)
@@ -438,7 +438,7 @@ Spawn the 6 specialized agents in 3 file-disjoint waves so parallel workers neve
   1. **Armature Research & Math Validator Agent** (continues: Science Researcher Agent): Validate all edge cases in `docs/spec.md` §3 (elbow/knee collinearity, hemisphere quaternion sign continuity, `TwoPhoneDlt` missing-landmark interpolation) and add `backend/tests/test_armature_oracle.py`.
   2. **Export Implementation Agent** (continues: Backend / ML Pipeline Agent): Implement `ArmatureHierarchy.kt`, `ArmaturePoseSolver.kt`, `GlbArmatureExporter.kt`, `RigJsonExporter.kt`, upgrade `BvhExporter.kt` to 3D `SO(3)` (keeping `EXPECTED_CHANNEL_COUNT = 57`), extend `ExportFormat` & binary I/O in `SessionRepository.kt`, and write `ArmatureExportTest.kt`. Zero live-camera overhead; use pre-allocated `FloatArray` SoA + little-endian `ByteBuffer`.
   3. **Blender Plugin Agent** (new track): Implement `blender/kineticcap_mocap/` (`blender_manifest.toml`, `__init__.py`, `compat.py` for Blender 5.2 Slotted Actions, `importer.py`, `retarget.py` supporting both rigged Mixamo/Rigify/Humanoid characters AND automatic bone-heat/envelope weighting on unrigged meshes, `operators.py` with one-click `Apply Mocap` + optional `Export Baked FBX`, `ui_panel.py`, and `blender/kineticcap_mocap/README.md`), plus `scripts/package_blender_addon.py` and `scripts/test_blender_headless.py`.
-  4. **Battery & Performance Optimization Agent** (parallel): Audit export memory/CPU allocations (confirming `0.0 ms` capture-thread impact, `< 5 ms` GLB buffer write, no `WakeLock`s or background workers) and document findings in `doc/OPTIMIZATION_AND_PROFILING.md`.
+  4. **Battery & Performance Optimization Agent** (parallel): Audit export memory/CPU allocations (confirming `0.0 ms` capture-thread impact, `< 5 ms` GLB buffer write, no `WakeLock`s or background workers) and document findings in `docs/OPTIMIZATION_AND_PROFILING.md`.
 
 - **Wave 2 (Frontend Integration):**
   5. **Frontend Agent** (continues: Frontend Agent): Update `SessionsAndExportScreen.kt` and `MocapViewModel.kt` with the 3D Armature & Blender Export card (format chips for `.glb`, `.bvh`, `.rig.json`, subject height input/slider + optional segment overrides, share trigger, and export status/size feedback) while preserving `Daylight lab` & `Night studio` themes. Update `UiTreeWalkTest.kt`.

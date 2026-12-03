@@ -69,7 +69,7 @@ data class TwoPhoneUiState(
 }
 
 /**
- * Rolling 3-second pre-start landmark ring buffer (`doc/triangulation_spec.md` §2.6)
+ * Rolling 3-second pre-start landmark ring buffer (`docs/triangulation_spec.md` §2.6)
  * so an arm-raise performed slightly before the second phone taps Record is preserved.
  */
 class PreRollLandmarkRing(private val windowMs: Long = 3_000L, private val maxFrames: Int = 120) {
@@ -107,7 +107,7 @@ class PreRollLandmarkRing(private val windowMs: Long = 3_000L, private val maxFr
 /**
  * Coordinates QR pairing, `_kineticcap._tcp` DNS-SD service discovery matching `trialId`,
  * dual-press start/stop synchronization, and post-Stop little-endian `KC2V` stream transfer
- * (`doc/triangulation_spec.md` §§1–8).
+ * (`docs/triangulation_spec.md` §§1–8).
  */
 class TwoPhoneCoordinator(
     private val context: Context?,
@@ -333,7 +333,7 @@ class TwoPhoneCoordinator(
     }
 
     /**
-     * Called when the local user presses Record while paired (`doc/triangulation_spec.md` §2.6):
+     * Called when the local user presses Record while paired (`docs/triangulation_spec.md` §2.6):
      * "Either phone can press Record. Both start when the second press arrives."
      */
     fun onLocalRecordPressed() {
@@ -363,7 +363,7 @@ class TwoPhoneCoordinator(
     }
 
     /**
-     * Called when Stop is pressed on either phone (`doc/triangulation_spec.md` §2.7).
+     * Called when Stop is pressed on either phone (`docs/triangulation_spec.md` §2.7).
      */
     fun notifyPeerStop() {
         scope.launch(Dispatchers.IO) {

@@ -102,7 +102,7 @@
 3. **Milestone 3 (Frontend Studio UI):** Bespoke Jetpack Compose interface (Capture, Calibration, Kinematics Playback, Library, Export, Settings) supporting portrait and landscape orientations.
 4. **Milestone 4 (Offline FastAPI Backend):** Self-hosted Python FastAPI service (`backend/`) wrapping Butterworth filtering, 43-marker enhancement, and OpenSim/Pose2Sim-compatible processing with automated `pytest` verification.
 5. **Milestone 5 (Device / Instrumentation Validation):** APK build, deployment/testing on connected Android device/emulator + rigorous static/dynamic/edge-case pose verification.
-6. **Milestone 6 (Two Android phones):** Specified in `doc/triangulation_spec.md`. Not shipped. The hub shows a QR code that gives both phones one `trialId`. The hub triangulates on its CPU and writes a `TwoPhoneDlt` session.
+6. **Milestone 6 (Two Android phones):** Specified in `docs/triangulation_spec.md`. Not shipped. The hub shows a QR code that gives both phones one `trialId`. The hub triangulates on its CPU and writes a `TwoPhoneDlt` session.
 
 ---
 

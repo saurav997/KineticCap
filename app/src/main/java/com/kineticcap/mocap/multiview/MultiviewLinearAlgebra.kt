@@ -12,7 +12,7 @@ object MultiviewLinearAlgebra {
 
     /**
      * Reusable scratch workspace for the hot per-landmark 4x4 DLT solve so the inner
-     * frame × landmark loop performs zero heap allocations (`doc/triangulation_spec.md` §4).
+     * frame × landmark loop performs zero heap allocations (`docs/triangulation_spec.md` §4).
      */
     class DltScratch {
         val rows = DoubleArray(16)     // 4 x 4
@@ -202,7 +202,7 @@ object MultiviewLinearAlgebra {
 
     /**
      * Hartley-normalized 8-point Essential Matrix estimation + 4-pose cheirality disambiguation
-     * from calibrated camera ray correspondences `(xh, yh)` and `(xg, yg)` (`doc/triangulation_spec.md` §6.3).
+     * from calibrated camera ray correspondences `(xh, yh)` and `(xg, yg)` (`docs/triangulation_spec.md` §6.3).
      */
     fun estimateRelativePoseEssential(
         xh: DoubleArray,

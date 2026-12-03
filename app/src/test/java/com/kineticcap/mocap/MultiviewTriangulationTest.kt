@@ -50,7 +50,7 @@ import kotlin.math.exp
 import kotlin.math.sin
 
 /**
- * Code-gate test suite implementing Tests 1–8 from `doc/triangulation_spec.md` §9
+ * Code-gate test suite implementing Tests 1–8 from `docs/triangulation_spec.md` §9
  * plus on-device ZXing QR encode/decode and TCP `KC2V` loopback transfer.
  */
 @RunWith(RobolectricTestRunner::class)

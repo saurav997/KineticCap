@@ -10,7 +10,7 @@ import java.util.UUID
 
 /**
  * Structure-of-Arrays (SoA) 2D pose stream used by the on-device multi-view DLT solver
- * and mapped directly to/from the little-endian `KC2V` wire format (`doc/triangulation_spec.md` §§4–5).
+ * and mapped directly to/from the little-endian `KC2V` wire format (`docs/triangulation_spec.md` §§4–5).
  */
 class PoseStreamSoA(
     val frameCount: Int,
@@ -119,7 +119,7 @@ class PoseStreamSoA(
 }
 
 /**
- * Strict parser & builder for `kineticcap://join?v=1&trialId=<uuid>` (`doc/triangulation_spec.md` §§2, 9).
+ * Strict parser & builder for `kineticcap://join?v=1&trialId=<uuid>` (`docs/triangulation_spec.md` §§2, 9).
  * Rejects any payload containing extra account IDs, extra UIDs, unknown query keys, or malformed UUIDs.
  */
 object JoinQrCodec {
@@ -171,7 +171,7 @@ object JoinQrCodec {
 }
 
 /**
- * Little-endian `KC2V` binary serializer/deserializer (`doc/triangulation_spec.md` §5).
+ * Little-endian `KC2V` binary serializer/deserializer (`docs/triangulation_spec.md` §5).
  * Maps directly to [PoseStreamSoA] arrays with zero JSON overhead.
  */
 object Kc2vCodec {
