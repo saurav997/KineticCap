@@ -275,40 +275,40 @@
   - Device (`SM_X406B`, `R5GL70YS0LX`): `4/4` `connectedDebugAndroidTest` green (`RealDevicePipelineInstrumentationTest` 3/3 + `UiTreeWalkTest` 1/1). MediaPipe Lite GPU `58.0 ms` (`17.2 fps`), MediaPipe Lite CPU `82.6 ms` (`12.1 fps`), MediaPipe Full GPU `53.9 ms` (`18.6 fps`), ONNX RTMPose-m NNAPI `68.7 ms` (`14.5 fps`, `kneeR=76.4°`, `kneeL=80.7°`). Live APK launch `TOTAL PSS = 297.9 MB`, `Thermal Status = 0` (`AP 31.8°C`, `SKIN 29.7°C`).
 - Commit: `9e67b71` (`fix(ml): gate RTMPose SimCC confidence on logit prominence and verify SM_X406B e2e`).
 
-**Next:** Proceed to Two-Phone QR DLT triangulation (`doc/triangulation_spec.md`), UI revamp, and immediate Firebase outbox draining.
+**Next:** Proceed to Two-Phone QR DLT triangulation (`docs/triangulation_spec.md`), UI revamp, and immediate Firebase outbox draining.
 
 ## 2026-12-02 04:40 — QR trial id and on-device triangulation contract
 
 **Agent:** Researcher
 **Type:** research
-**Summary:** The triangulation contract is `doc/triangulation_spec.md`. A QR code shares one trial id. The solve runs on the phone CPU. Documentation markdown now lives in `doc/`.
+**Summary:** The triangulation contract is `docs/triangulation_spec.md`. A QR code shares one trial id. The solve runs on the phone CPU. Documentation markdown now lives in `docs/`.
 
 **Details:**
 - `/find-skills` query `android camera qr triangulation documentation spec` returned no skill. Nothing was installed. The local Wayfinder logger is the record for this change.
 - The previous draft used a 4-digit hub code. That is not what this contract does. The hub mints a UUID, draws `kineticcap://join?v=1&trialId=<uuid>`, and the guest scan stores that same id.
 - Two Firebase accounts are not merged. The rules still allow only `request.auth.uid == uid`. Sign-in is optional. The same account may later upload the hub's metadata under that one uid.
 - The solver is `com.kineticcap.mocap.multiview`: float structure-of-arrays, a 4×4 double SVD, `ButterworthFilter.filtfilt1D`, and a little-endian `KC2V` blob. Python stays the test oracle. The phone does not call the Python triangulation route.
-- Markdown specs and reports moved from the repo root and from `docs/` into `doc/`. `README.md` stays at the root. Pictures stay in `docs/readme/`. Removed `docs/MULTICAMERA_ANDROID_SPEC.md`.
+- Markdown specs and reports moved from the repo root and from `docs/` into `docs/`. `README.md` stays at the root. Pictures stay in `docs/readme/`. Removed `docs/MULTICAMERA_ANDROID_SPEC.md`.
 
-**Next:** Build phase A from `doc/triangulation_spec.md` before any QR screen.
+**Next:** Build phase A from `docs/triangulation_spec.md` before any QR screen.
 
 ## 2026-12-02 05:05 — Two-phone QR DLT triangulation, Daylight/Night UI revamp, and interactive tutorial overlays
 
 **Agent:** Orchestrator
 **Type:** feat
-**Summary:** Implemented on-device two-phone QR + DNS-SD DLT 3D triangulation (`doc/triangulation_spec.md`), revamped the entire UI with Daylight lab (bright) and Night studio (dark) themes plus interactive OpenCap tutorial overlays replacing the static Guide tab, and wired immediate Room-to-Firebase outbox draining.
+**Summary:** Implemented on-device two-phone QR + DNS-SD DLT 3D triangulation (`docs/triangulation_spec.md`), revamped the entire UI with Daylight lab (bright) and Night studio (dark) themes plus interactive OpenCap tutorial overlays replacing the static Guide tab, and wired immediate Room-to-Firebase outbox draining.
 
 **Details:**
-- Implemented `com.kineticcap.mocap.multiview` per `doc/triangulation_spec.md` §§1–10: SoA `PoseStreamSoA` + little-endian `KC2V` binary codec + strict `JoinQrCodec` (`kineticcap://join?v=1&trialId=<uuid>`), zero-alloc 64-bit 4×4 Jacobi SVD & Hartley-normalized 8-point Essential Matrix solver (`MultiviewLinearAlgebra`), 6-Hz Butterworth velocity cross-correlation + parabolic sub-frame sync + 5° IMU rig-movement guard + metric OpenSim axis alignment (`MultiviewTriangulator`), ZXing offline QR encoder/decoder (`QrPairingHelper`), and `_kineticcap._tcp` DNS-SD + TCP coordinator + 3-second pre-roll landmark ring (`TwoPhoneCoordinator`).
-- Updated Python oracle `backend/opencap_pipeline.py::synchronize_streams` to match the 6-Hz Butterworth + parabolic sub-frame float definition (`doc/triangulation_spec.md` §6.2).
+- Implemented `com.kineticcap.mocap.multiview` per `docs/triangulation_spec.md` §§1–10: SoA `PoseStreamSoA` + little-endian `KC2V` binary codec + strict `JoinQrCodec` (`kineticcap://join?v=1&trialId=<uuid>`), zero-alloc 64-bit 4×4 Jacobi SVD & Hartley-normalized 8-point Essential Matrix solver (`MultiviewLinearAlgebra`), 6-Hz Butterworth velocity cross-correlation + parabolic sub-frame sync + 5° IMU rig-movement guard + metric OpenSim axis alignment (`MultiviewTriangulator`), ZXing offline QR encoder/decoder (`QrPairingHelper`), and `_kineticcap._tcp` DNS-SD + TCP coordinator + 3-second pre-roll landmark ring (`TwoPhoneCoordinator`).
+- Updated Python oracle `backend/opencap_pipeline.py::synchronize_streams` to match the 6-Hz Butterworth + parabolic sub-frame float definition (`docs/triangulation_spec.md` §6.2).
 - Revamped frontend via `/frontend-design`: dual semantic token system (`DaylightLabColors` `#F4F7FA`/`#FFFFFF` & `NightStudioColors` `#12151B`/`#1A1E27` + `Match device`), removed standalone `GuideScreen.kt` (`Record`, `Setup`, `Sessions`, `Settings` 4-stop chrome), and built `MocapTutorialOverlay.kt` with live screen-driving OpenCap walkthrough + schematic rig/sync diagrams + persistent Settings `Tutorial mode`.
 - Upgraded `SessionRepository`, `SyncModels`, and Room `KineticDatabase` (v2) to carry `trialId` + `reconstruction` (`TwoPhoneDlt` vs `Monocular`), keep guest monocular backups local-only (`enqueueCloudSync = false`), and immediately drain `OutboxDrainer` to Firebase Firestore whenever signed in and online.
-- Consolidated engineering specifications into `doc/` (`triangulation_spec.md`, `Android_OpenCap_Spec.md`, `FIREBASE_SETUP.md`, reports).
+- Consolidated engineering specifications into `docs/` (`triangulation_spec.md`, `Android_OpenCap_Spec.md`, `FIREBASE_SETUP.md`, reports).
 - Verified `38/38` JVM/Robolectric tests (including all 8 JVM code-gate tests in `MultiviewTriangulationTest`), `4/4` Python oracle tests (Tests 9–10), `:app:lintDebug` (`0` errors), and `4/4` physical-device instrumentation tests (`RealDevicePipelineInstrumentationTest` + revamped `UiTreeWalkTest`) plus cold-start visual verification on Samsung `SM_X406B` (`R5GL70YS0LX`).
-- Files touched: `doc/*`, `app/build.gradle.kts`, `app/src/main/AndroidManifest.xml`, `app/src/main/java/com/kineticcap/mocap/multiview/*`, `domain/model/PoseModels.kt`, `biomechanics/GravityAligner.kt`, `data/*`, `MainActivity.kt`, `ui/**`, `app/src/test/**`, `app/src/androidTest/**`, `backend/*`, `README.md`, `.wayfinder/log.md`.
+- Files touched: `docs/*`, `app/build.gradle.kts`, `app/src/main/AndroidManifest.xml`, `app/src/main/java/com/kineticcap/mocap/multiview/*`, `domain/model/PoseModels.kt`, `biomechanics/GravityAligner.kt`, `data/*`, `MainActivity.kt`, `ui/**`, `app/src/test/**`, `app/src/androidTest/**`, `backend/*`, `README.md`, `.wayfinder/log.md`.
 - Commits: `2840590` (`feat(multiview)`), `0f262b8` (`feat(sync)`), `304e887` (`feat(ui)`), `10d470a` (`docs(readme)`).
 
-**Next:** Provision `app/google-services.json` per `doc/FIREBASE_SETUP.md` for live cloud account testing, attach a second Android phone for hardware two-device Wi-Fi QR tests (§9 Tests 11–12), and tackle the remaining research backlog (trained marker augmenter, constrained OpenSim Scale/IK, and session video).
+**Next:** Provision `app/google-services.json` per `docs/FIREBASE_SETUP.md` for live cloud account testing, attach a second Android phone for hardware two-device Wi-Fi QR tests (§9 Tests 11–12), and tackle the remaining research backlog (trained marker augmenter, constrained OpenSim Scale/IK, and session video).
 
 ## 2026-12-02 10:56 — Rear-camera binding fix on SM_X406B and Android 16 16 KB ELF alignment
 
@@ -325,7 +325,7 @@
 - Files touched: `app/build.gradle.kts`, `app/src/main/java/com/kineticcap/mocap/camera/CameraPoseController.kt`, `app/src/main/java/com/kineticcap/mocap/ui/screens/CaptureStudioScreen.kt`, `app/src/main/java/com/kineticcap/mocap/ui/MocapViewModel.kt`, `README.md`, `.wayfinder/log.md`.
 - Commit: `bff5fb6` (`fix(camera): fix rear CameraX binding on SM_X406B and 16 KB ELF alignment`).
 
-**Next:** Provision `app/google-services.json` per `doc/FIREBASE_SETUP.md` for live cloud account testing and run two-phone hardware trials on Wi-Fi.
+**Next:** Provision `app/google-services.json` per `docs/FIREBASE_SETUP.md` for live cloud account testing and run two-phone hardware trials on Wi-Fi.
 
 ## 2026-12-02 12:14 — Armature export (GLB/BVH/Rig JSON) & Blender 5.2 LTS add-on specification
 
@@ -394,7 +394,7 @@
 **Details:**
 - `FirebaseSyncGateway.signInWithGoogle` uses Credential Manager and `GoogleAuthProvider`. After success it runs the same Room and Firestore sync as email sign-in. Sign-out clears that Firebase user.
 - A Gmail address that already has a password account gets a plain sentence instead of a raw Firebase code. `GoogleAuthMessageTest` passed, as did the tutorial catalog and the existing guide-phrase test.
-- The tutorial settings step now says to continue with Google. `doc/FIREBASE_SETUP.md` section 3b lists the SHA-1, the Web client, and publishing the OAuth consent screen.
+- The tutorial settings step now says to continue with Google. `docs/FIREBASE_SETUP.md` section 3b lists the SHA-1, the Web client, and publishing the OAuth consent screen.
 - `:app:installDebug` installed `com.kineticcap.mocap` on `R5GL70YS0LX`. A completed Google sign-in was not run because `app/google-services.json` is not in the project.
 
 **Next:** The human enables Google in Firebase, adds the SHA-1, replaces `google-services.json`, and rebuilds. Then Continue with Google can be tried on the tablet.
@@ -403,7 +403,7 @@
 
 **Agent:** Frontend
 **Type:** feat
-**Summary:** Sign in with Google uses the standard account picker. The app side is finished. The remaining work is the Firebase and Google Cloud setup in `doc/FIREBASE_SETUP.md` section 3b.
+**Summary:** Sign in with Google uses the standard account picker. The app side is finished. The remaining work is the Firebase and Google Cloud setup in `docs/FIREBASE_SETUP.md` section 3b.
 
 **Details:**
 - The Settings button calls `GetSignInWithGoogleOption`, then `GoogleAuthProvider`, then the same Room and Firestore sync as email sign-in.
@@ -411,6 +411,62 @@
 - Until that file exists, the button explains that the SHA-1 and the json are still required. It does not start the camera.
 
 **Next:** Human steps only: enable Google, add SHA-1, download `google-services.json` into `app/`, publish the OAuth consent screen, rebuild.
+
+## 2026-12-03 — Phyphox-style Lab spec
+
+**Agent:** Researcher
+**Type:** research
+**Summary:** A Lab stop in the manner of phyphox is specified in `docs/phyphox_lab_spec.md` and is not built. Engineering notes now live in `docs/`.
+
+**Details:**
+- phyphox is the RWTH Aachen sensor lab. The spec lists its inputs, the quantities and units, and the built-in projects (raw sensors, mechanics, acoustics, timers, light, magnetism). KineticCap reimplements those measurements. The phyphox source is GPL and is not copied.
+- Lab is a fifth stop with projects the person can add. Raw samples stay on the phone. Firestore, when configured, receives project and run summaries under `users/{uid}/labProjects` and `users/{uid}/labRuns`.
+- Sensors run only while a project is playing, off the camera thread, and not together with the pose model. Audio and GPS start only for the projects that need them.
+- Section 9 of the spec is the next duty, in order: Firebase sign-in on the tablet, schema rules for the new documents, a 5-minute battery reading on `R5GL70YS0LX`, then a CPU and allocation check.
+- Markdown that was in `doc/` is now in `docs/`. Code comments that named those files point at `docs/`.
+
+**Next:** Do not build Lab until section 9 step 1 has a real sign-in result, unless the work is only the local graph. Do not commit unless asked.
+
+## 2026-12-03 — Lab acceleration compared with phyphox
+
+**Agent:** Tester
+**Type:** test
+**Summary:** Lab shows acceleration with g in m/s². On the tablet, z and the absolute value sat next to phyphox. x and y were not a simultaneous sample.
+
+**Details:**
+- No multiplexer was running. The workflow `phyphox-lab` ran three read-only specialists. They agreed the sensor thread and 50 Hz path are in place, and that the full spec is not: no sample ring, no audio or GPS projects, no thermal stop, and no Lab documents in the outbox yet.
+- `LabMathTest` and `TutorialCatalogTest` passed. The debug app is installed on `R5GL70YS0LX`.
+- Phyphox Simple, Acceleration with g, after the person pressed start: x −0.02 m/s², y 0.56 m/s², z 9.85 m/s², absolute 9.87 m/s².
+- KineticCap Lab, Acceleration with g, read immediately after switching back: x 0.393 m/s², y 0.948 m/s², z 9.776 m/s², absolute 9.849 m/s².
+- z and the absolute value agree to about 0.1 m/s². x and y moved because the tablet was handled between the two screens. Both apps read `TYPE_ACCELEROMETER` in m/s². This is not a locked simultaneous capture.
+
+**Next:** Hold the tablet still and sample both apps in the same second before calling the match exact. Then add the remaining Lab projects and the Firebase run summary.
+
+## 2026-12-03 — Lab attitude
+
+**Agent:** Frontend
+**Type:** feat
+**Summary:** Lab includes Attitude: yaw, pitch, and roll from the rotation sensor. The tutorial has a step for it. Inclination remains pitch and roll from gravity only.
+
+**Details:**
+- Attitude was not in the built Lab list. Inclination was. Attitude now uses `TYPE_ROTATION_VECTOR` and shows yaw, pitch, and roll in degrees.
+- Tutorial revision 9 adds `lab_attitude`. The Lab checklist mentions Attitude.
+- A level quaternion `(0, 0, 0, 1)` is yaw 0, pitch 0, roll 0 in `LabMathTest`.
+
+**Next:** Install this build on the tablet and play Attitude next to phyphox Attitude if that experiment is present. Do not commit unless asked.
+
+## 2026-12-03 — Lab instrument panel
+
+**Agent:** Frontend
+**Type:** feat
+**Summary:** Lab now leads with a live instrument: a teal trace, large tabular numbers, and the project list underneath.
+
+**Details:**
+- The selected measurement sits in a panel at the top. Numbers use the studio tabular face. Stop sits on that panel.
+- The trace updates about 15 times a second. The sensor thread is unchanged.
+- The active project is filled teal. The list stays in sentence case.
+
+**Next:** Do not commit unless asked.
 
 
 

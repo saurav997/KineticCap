@@ -33,12 +33,12 @@ python -m unittest discover -s backend/tests -v
 ## Project Structure
 
 - `app/src/main/java/com/kineticcap/mocap/` — Android application root
-- `app/src/main/java/com/kineticcap/mocap/multiview/` — On-device two-phone QR, DNS-SD, `KC2V` wire codec, sub-frame sync, and 4×4 SVD DLT solver (`doc/triangulation_spec.md`)
+- `app/src/main/java/com/kineticcap/mocap/multiview/` — On-device two-phone QR, DNS-SD, `KC2V` wire codec, sub-frame sync, and 4×4 SVD DLT solver (`docs/triangulation_spec.md`)
 - `app/src/main/java/com/kineticcap/mocap/ui/` — Record, Setup, Sessions, Settings, `Daylight lab` / `Night studio` theme tokens, and interactive `MocapTutorialOverlay`
 - `app/src/main/java/com/kineticcap/mocap/data/sync/` — Room ledger, exponential-backoff outbox drainer, and immediate + periodic Firebase Firestore sync
 - `app/src/main/java/com/kineticcap/mocap/export/` — `.trc`, `.mot`, `.bvh`, `.csv`, and `.json` exporters
 - `backend/` — optional local Python processing server & test oracle
-- `doc/` — living engineering specifications (`Android_OpenCap_Spec.md`, `triangulation_spec.md`, `FIREBASE_SETUP.md`, validation & research reports)
+- `docs/` — living engineering specifications (`Android_OpenCap_Spec.md`, `triangulation_spec.md`, `phyphox_lab_spec.md`, `FIREBASE_SETUP.md`, validation and research reports)
 - `docs/spec.md` — stateless multi-agent specification for 3D armature export (`.glb`, `.bvh`, `.rig.json`) & Blender 5.2+ add-on integration
 - `.cursor/skills/wayfinder/SKILL.md` & `.agent/skills/wayfinder/SKILL.md` — local change logger synchronized with this README
 
@@ -56,7 +56,7 @@ python -m unittest discover -s backend/tests -v
 - **Interactive OpenCap tutorial overlay:** Walks new users (or anyone enabling Tutorial mode in Settings) step by step across Setup, Record, Sessions, and Settings. The Sessions step shows the armature export: confirm height, then share glTF, BVH, or rig JSON.
 - **Motionless calibration and armature export:** Setup captures height and mass plus a 3-second standing neutral pose so standing angles start near zero. Sessions replays trials and exports `.trc`, `.mot`, `.bvh`, `.csv`, `.json`, a glTF armature `.glb`, and a `.rig.json`. The armature card confirms height before the file is written. Export runs after the tap, not during capture. An optional local Python server can still accept a posted session.
 - **Signature opening:** On launch, the splash ring eases down and the name walks into the spot it left (respecting system reduced-motion settings).
-- **Seamless offline + Firebase multi-device sync:** Settings supports Sign in with Google and email with a password (`doc/FIREBASE_SETUP.md`). A Google account becomes the Firebase user id, and that id is the cloud folder. Room is the primary local store; changes save offline into `OutboxDrainer`, drain immediately to Firestore (`users/{uid}/sessions/{id}` and `users/{uid}/settings/pipeline`) whenever signed in and online (including `TwoPhoneDlt` `trialId` & `reconstruction` metadata, while keeping guest monocular backups local-only), and apply remote snapshots across signed-in devices. Pose frames remain private on the recording phone.
+- **Seamless offline + Firebase multi-device sync:** Settings supports Sign in with Google and email with a password (`docs/FIREBASE_SETUP.md`). A Google account becomes the Firebase user id, and that id is the cloud folder. Room is the primary local store; changes save offline into `OutboxDrainer`, drain immediately to Firestore (`users/{uid}/sessions/{id}` and `users/{uid}/settings/pipeline`) whenever signed in and online (including `TwoPhoneDlt` `trialId` & `reconstruction` metadata, while keeping guest monocular backups local-only), and apply remote snapshots across signed-in devices. Pose frames remain private on the recording phone.
 
 ![Daylight lab bright mode on Samsung SM_X406B showing Two-phone 3D triangulation QR pairing and editorial serif knee readout](docs/device_screens/16_daylight_lab_hub_qr.png)
 
@@ -80,7 +80,7 @@ Work on `master` under GitHub account `saurav997`. Every meaningful change invok
   ```bat
   python -m unittest discover -s backend/tests -v
   ```
-- **Android JVM & Robolectric (`app/src/test`):** `MultiviewTriangulationTest` (all 8 JVM code-gate checks from `doc/triangulation_spec.md` §9 + ZXing QR + TCP `KC2V` loopback), `AccountSyncTest`, `BiomechanicsAndKinematicsTest`, `ExportersAndOnnxPipelineTest`, `SignalFilteringAndOverlayTest`, `CameraZoomMathTest`, `TutorialCatalogTest`, and `ReadmeAndWayfinderSkillTest`.
+- **Android JVM & Robolectric (`app/src/test`):** `MultiviewTriangulationTest` (all 8 JVM code-gate checks from `docs/triangulation_spec.md` §9 + ZXing QR + TCP `KC2V` loopback), `AccountSyncTest`, `BiomechanicsAndKinematicsTest`, `ExportersAndOnnxPipelineTest`, `SignalFilteringAndOverlayTest`, `CameraZoomMathTest`, `TutorialCatalogTest`, and `ReadmeAndWayfinderSkillTest`.
   ```bat
   gradlew.bat :app:testDebugUnitTest
   ```
@@ -108,7 +108,7 @@ These are not finished and are not shipped:
 - 2026-12-02 03:30 — Existing session files are copied into Room once, and a signed-in phone applies the account's Firestore snapshot into Room and the session list. The same six roles continue their predecessors and still read the latest Wayfinder entries first.
 - 2026-12-02 04:05 — Two-phone triangulation spec authored in `docs/MULTICAMERA_ANDROID_SPEC.md` before capture code changes.
 - 2026-12-02 04:24 — Fixed RTMPose-m SimCC peak-confidence gating in `OnnxRtmPoseEngine` (`9e67b71`) and verified all 31 JVM tests, 4 Python backend tests, and all 4 physical-device instrumentation tests passing on Samsung `SM_X406B`.
-- 2026-12-02 04:40 — Finalized QR trial ID and on-device 4×4 SVD DLT triangulation contract in `doc/triangulation_spec.md` and consolidated engineering markdown into `doc/`.
+- 2026-12-02 04:40 — Finalized QR trial ID and on-device 4×4 SVD DLT triangulation contract in `docs/triangulation_spec.md` and consolidated engineering markdown into `docs/`.
 - 2026-12-02 05:05 — Implemented on-device two-phone QR + DNS-SD DLT 3D triangulation (`2840590`), wired immediate Room-to-Firebase outbox draining (`0f262b8`), and revamped the entire UI (`304e887`, `10d470a`) with Daylight lab (bright) and Night studio (dark) themes plus interactive OpenCap tutorial overlays replacing the static Guide tab.
 - 2026-12-02 10:56 — Fixed rear-camera CameraX binding and `PreviewView` rebind races on Samsung `SM_X406B` (`bff5fb6`), added a one-tap `"Use live camera"` viewport banner when Reference Twin is active, and enabled 16 KB uncompressed JNI packaging (`CameraX 1.5.3`, `MediaPipe 0.10.35`) to eliminate Android 16's 16 KB ELF compatibility dialog.
 - 2026-12-02 12:14 — Authored `docs/spec.md` defining the stateless multi-agent architecture, zero-allocation binary glTF 2.0 (`.glb`) + 3D `SO(3)` `.bvh` + `.rig.json` armature exporters, and Blender 5.2.2 LTS Slotted-Action retargeting & auto-weighting add-on (`blender/kineticcap_mocap/`).
@@ -116,4 +116,7 @@ These are not finished and are not shipped:
 - 2026-12-02 13:16 — The three armature gates passed. JVM tests and lint were green, the tablet wrote the three files, and Blender 5.2 imported them at 1.820 m.
 - 2026-12-02 13:20 — Tutorial mode includes the armature export step. The overlay draws the skeleton and the three file chips. The export commit is `8ce0000`.
 - 2026-12-02 13:40 — Settings has Continue with Google. The Google account becomes the Firebase user id, and that id is the cloud folder. The debug app is installed on the tablet. `google-services.json` is still absent, so the picker cannot finish until Firebase has the SHA-1.
-- 2026-12-02 13:50 — Sign in with Google uses the standard account picker. The app side is finished. The remaining work is the Firebase and Google Cloud setup in `doc/FIREBASE_SETUP.md` section 3b.
+- 2026-12-02 13:50 — Sign in with Google uses the standard account picker. The app side is finished. The remaining work is the Firebase and Google Cloud setup in `docs/FIREBASE_SETUP.md` section 3b.
+- 2026-12-03 — A Lab stop in the manner of phyphox is specified in `docs/phyphox_lab_spec.md`. The raw acceleration project is on the tablet. z and the absolute value sat within about 0.1 m/s² of phyphox. The rest of the catalogue is not built.
+- 2026-12-03 — Lab includes Attitude: yaw, pitch, and roll from the rotation sensor. The tutorial has a step for it. Inclination remains pitch and roll from gravity only.
+- 2026-12-03 — Lab leads with a live instrument panel: a teal trace, large tabular numbers, and the project list underneath.
