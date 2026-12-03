@@ -179,7 +179,7 @@ Why:
 - Factory or board intrinsics remove the crop, zoom and rotation errors identified in code.
 - Every tier runs on the phone. A server would add no accuracy, and video never needs to leave the device, which matches the app's rule of never syncing frames.
 - OpenCV is Apache-2.0 [19] and already contains ChArUco, IPPE and USAC.
-- The Caliscope comparison (0.76 mm board vs 29.1 mm pose-based, 9 cameras [29]) points the same way: use a board when one exists. It was measured with 9 cameras, a circle grid and an oracle scale, so it cannot be quoted as a two-phone expectation.
+- The Caliscope comparison (9 cameras, median of 13 participants [29]) points the same way, though less strongly than its headline suggests. Board vs pose-based: camera-centre error 0.76 vs 29.1 mm, forward/backward joint trajectory error 0.7 vs 14.3 mm RMS, joint angle error 0.09 vs 0.18 deg RMS. The pose-based rig is mostly worse in global position along the walkway, not in joint angles. Use a board when one exists. It was measured with 9 cameras, a circle grid and an oracle scale, so it cannot be quoted as a two-phone expectation.
 
 ## 5. End-to-end design
 

@@ -107,9 +107,9 @@ Notes.
 
 Hybrid, with all computation on the phone and Firebase used only for delivery: local-first, phone-computed, Firebase-delivered.
 
-- The phone computes everything (as today) and, at save, writes immutable content-addressed artifacts: a new KC3D binary pose file, the GLB (after the audit item 11 fix), TRC, MOT, CSV, BVH and JSON, and optionally an H.264 video.
+- The phone computes everything (as today) and, at save, writes immutable content-addressed artifacts: the `.kcap` pose blob (README D12; format in [14](14-firebase-target.md)), the GLB (after the audit item 11 fix), TRC, MOT, CSV, BVH and JSON, and optionally an H.264 video.
 - It uploads the artifacts to Cloud Storage for Firebase, then commits one typed, versioned Firestore manifest per session.
-- The web dashboard is React 19 + Vite + TypeScript on Firebase Hosting, with three.js for 3D and uPlot for plots. It listens to Firestore, fetches artifacts through rules-checked SDK reads, verifies SHA-256 and caches them in IndexedDB by hash.
+- The web dashboard is React 19 + Vite + TypeScript on Firebase Hosting, with three.js for 3D and uPlot for plots. For the signed-in owner it listens to Firestore, fetches artifacts through rules-checked SDK reads, verifies SHA-256 and caches them in IndexedDB by hash. Link and public viewers never read the session doc or the owner's objects: they get a stripped viewer bundle through a 15-minute signed URL from the `resolveLink`/`resolvePublic` function of [11](11-sharing-collaboration.md) §5.1 (items 9-12), which checks expiry, revocation and the subject's `consentStatus` on every read.
 - A phone-hosted LAN page (HTTP plus WebSocket) gives live and replay 3D with no account and no internet.
 - Cloud Functions 2nd gen do only housekeeping: cascade deletes, hash verification, Open Graph share previews and account-data deletion. No VM.
 
@@ -129,7 +129,7 @@ Fallback: signed out, Firebase unconfigured, offline or no Blaze plan, sessions 
 
 `export/ArtifactBuilder` runs on `Dispatchers.Default` after the session JSON is saved and the local list has updated:
 
-- KC3D: little-endian SoA modelled on `Kc2vCodec`, magic `KC3D` plus a version: time, 33 world landmarks (99 floats), 43 markers (129), 29 angles, 33 confidences, about 291 floats or 1.16 KB per frame, about 0.35 MB per 10 s at 30 fps (arithmetic from this layout). Non-finite values are written as NaN, not 0.
+- `.kcap` pose blob (README D12; layout owned by [14](14-firebase-target.md)): lossless SoA float32 with normalized and world coordinates, confidences, markers, angles and timestamps, about 1.6 KB per frame per README D12. The earlier KC3D layout (~1.16 KB/frame) is dropped because it lost normalized coordinates. Non-finite values are written as NaN, not 0.
 - GLB (after the rest-offset fix plus a forward-kinematics round-trip test), TRC, MOT, CSV, BVH, JSON.
 - SHA-256 and byte length per artifact.
 - No visualizerTransforms JSON in v1 (see section 3 notes).
@@ -147,11 +147,11 @@ summary{...}, telemetry{inferMsP50, inferMsP95, fps, dropped, thermalMax, delega
 status: 'queued'|'uploading'|'synced'|'error', error?{code, userMessage, devMessage, helpUrl, stage},
 artifacts{pose:{path, sha256, bytes}, glb:{...}, trc:{...}, mot:{...}, csv:{...}, bvh:{...}, json:{...},
           video?:{path, sha256, bytes, startOffsetMs, fps}},
-trashedAt: timestamp|null (always written), deletedAt: timestamp|null, expireAt?: timestamp,
-share{active: bool, shareId?: string}
+trashedAt: timestamp|null (always written), deleted: bool, deletedAt: timestamp|null, expireAt?: timestamp,
+visibility: 'private'|'link'|'public', consentId, viewerBundle?{path, sha256, bytes}
 ```
 
-Subjects: `users/{uid}/subjects/{subjectId}` with name, height, mass, birth year, optional sex and gender, tags, `consentAt`, the same `rev` rule, `trashedAt`. Shares: `shares/{shareId} = {ownerUid, sessionId, active, createdAt}`. Lab docs (`labProjects`, `labRuns`) move to schema v2 in the same migration, because they share the outbox and gateway.
+Subjects follow [11](11-sharing-collaboration.md) §5.3: `{code, heightCm, massKg, birthYear, sexAtBirth?, gender?, tags[], consentId, consentStatus, sharingLevel, rev, deleted}` with no name field (direct identifiers stay on the phone), and an append-only `consents/{c}` subcollection instead of a `consentAt` field. Links and public views use 11's `shareLinks/{sha256(token)}` (no client get or list) and function-written `publicSessions/{s}`; there is no `shares` collection. Lab docs (`labProjects`, `labRuns`) move to schema v2 in the same migration, because they share the outbox and gateway.
 
 Upload path (phone):
 
@@ -170,17 +170,14 @@ function revOk() {
         || request.resource.data.rev == resource.data.rev + 1);
 }
 match /users/{uid}/sessions/{sid} {
-  allow get: if owner(uid) || resource.data.share.active == true;
-  allow list: if owner(uid);
+  allow get, list: if owner(uid);                             // never public: link/public viewers use the resolver
   allow create, update: if owner(uid) && revOk() && <field type and size checks>;
+  allow delete: if false;                                     // D5: only the purge function reduces the doc
 }
-match /shares/{shareId} {
-  allow get: if resource.data.active == true || owner(resource.data.ownerUid);
-  allow write: if owner(request.resource.data.ownerUid);
-}
+// shareLinks, publicSessions and viewer bundles: rules as in 11 §5.4 (no client reads).
 ```
 
-Storage rules (sketch). The first draft used a `shareId` the path does not contain; this version reads the session doc instead:
+Storage rules (sketch). Owner-only; there is no public-read clause, because public and link reads go through 11's signed URLs:
 
 ```
 match /users/{uid}/sessions/{sid}/{file} {
@@ -190,8 +187,7 @@ match /users/{uid}/sessions/{sid}/{file} {
                                         'application/json','text/plain','video/mp4']
     && file.matches('^[a-z0-9]+-' + request.resource.metadata.sha256 + '\\.[a-z0-9]+$');
   allow update: if owner(uid) && request.resource.metadata.sha256 == resource.metadata.sha256;
-  allow read: if owner(uid)
-    || firestore.get(/databases/(default)/documents/users/$(uid)/sessions/$(sid)).data.share.active == true;
+  allow read: if owner(uid);
 }
 ```
 
@@ -208,7 +204,7 @@ Other Firebase configuration:
 
 Cloud Functions 2nd gen (TypeScript):
 
-1. `onDocumentWritten(users/{uid}/sessions/{sid})`: when `deletedAt` becomes non-null, delete the Storage prefix and any `shares` doc, then delete the manifest. A missing object counts as success, so running twice is safe. This, not TTL, is what makes "Delete forever" fast.
+1. `onDocumentWritten(users/{uid}/sessions/{sid})`: when `deletedAt` becomes non-null, delete the session's blobs, viewer bundle and job outputs, revoke its `shareLinks`, delete its `publicSessions` doc, then reduce the manifest to the tombstone `{rev, deleted: true, deletedAt}` (README D5). The doc itself is never deleted, so a stale device cannot re-create it. A missing object counts as success, so running twice is safe. This, not TTL, is what makes "Delete forever" fast.
 2. `onObjectFinalized`: recompute SHA-256 of the uploaded bytes; on mismatch, delete the object and set the session `error{code:'HASH_MISMATCH'}`. Storage rules can compare the name with the claimed hash but cannot hash the bytes, and GCS itself provides MD5 and CRC32C, not SHA-256 (skeptic review; not re-checked).
 3. Share toggle: `onDocumentWritten` keeps `shares/{shareId}.active` equal to `share.active` on the session.
 4. Hosting rewrite `/s/**` to a function that returns the SPA HTML with per-trial `og:title` and `og:image` (a thumbnail PNG made on the phone), so social share cards are not blank.

@@ -272,7 +272,7 @@ Checks and sources:
 - **`firestore.rules`.**
   - Keep owner-only.
   - Add `qcStatus in ['PASS','WARN','FAIL']`.
-  - Require `request.resource.data.updatedAtEpochMs >= resource.data.updatedAtEpochMs` on update.
+  - Order writes by the D2 rev rule ([README](README.md) D2), never by a device clock: on create `rev == 1`; on update `request.resource.data.rev == resource.data.rev + 1`, or an exact replay `request.resource.data.rev == resource.data.rev && request.resource.data.editId == resource.data.editId`; and `serverUpdatedAt == request.time`. `updatedAtEpochMs` stays as display data only. `qcSpecVersion` and `qcThresholdsHash` are data fields, not ordering keys.
   - Make `qcAttempts` immutable after creation except for `request.resource.data.diff(resource.data).affectedKeys().hasOnly(['overridden','updatedAtEpochMs'])` with `overridden` going false to true [42].
 - **Gateway.** A `PERMISSION_DENIED` from a rule-rejected stale write is terminal. The drainer deletes the entry (compare-and-delete) and logs it, instead of rescheduling it forever.
 - **Optional BigQuery export.** The `firestore-bigquery-export` extension (Apache-2.0) [39] on `qcAttempts`, for fleet-wide false-reject estimation from override and redo behaviour. No frames or images are exported.
@@ -281,7 +281,7 @@ Checks and sources:
 
 1. **Identity is minted before any side effect.** `attemptId` is minted at Record press, and the Room row is written first. `sessionId = attemptId` for monocular trials; two-phone trials keep `trialId`. `calibrationId` is minted at Approve. A crash and restart resumes the same ids. A `RUNNING` attempt found at startup is closed as `ABORTED` exactly once, keyed by its id.
 2. **`QcReport` is a pure function** of its inputs, serialized as canonical JSON (sorted keys, fixed float rounding). "Re-check QC" yields byte-identical output, so the payload hash is unchanged and nothing is enqueued.
-3. **The keyed outbox coalesces retries and re-saves** into one row holding the latest state. Compare-and-delete prevents the lost update. `set()` on a deterministic document path is idempotent. The monotonic `updatedAt` rule stops an older retry from overwriting a newer record, and its rejection is terminal, not a poison loop.
+3. **The keyed outbox coalesces retries and re-saves** into one row holding the latest state. Compare-and-delete prevents the lost update. `set()` on a deterministic document path is idempotent. The D2 rev rule (`rev == resource.rev + 1`, or an exact `editId` replay) stops an older retry from overwriting a newer record while letting a duplicate send of the same edit succeed as a no-op; a stale rejection is terminal, not a poison loop.
 4. **Thresholds hash per verdict.** A Remote Config change never flips past verdicts. Re-grading under new thresholds is an explicit, versioned action that writes a new `qcSpecVersion`/`qcThresholdsHash`.
 5. **Content-addressed approval image** (`imageSha256`) at a deterministic local path (and Storage path, if opted in). Re-approving the same frame is a no-op.
 6. **Two-phone.** The hub stores the guest report under the shared `trialId`, so a re-delivered guest stream replaces it rather than duplicating it.

@@ -37,3 +37,16 @@ Left on purpose, because each one spends battery or needs data the phone does no
 | 15 GCP processing | Not built. Cloud jobs cost battery on the upload and money on the server. |
 
 Counted as 13 feature specs, the directory is not 100%. The capture spec is the only one with shipped checks. The other twelve feature specs are not complete.
+
+## Wave 0 sync fixes started
+
+From `opencap-parity/README.md` section 4.4:
+
+- A local-only or demo session is not enqueued when the session list reloads.
+- Demo sessions are saved as `DEMO` and are not uploaded.
+- Each outbox row records the signed-in account. Draining account B does not send account A's rows.
+- A repeated save of the same session replaces that session's outbox row instead of adding another one.
+
+Still open from that list: trash instead of a hard delete, compare-and-delete after send, rev rules, incremental cloud reads, and removing the destructive database fallback.
+
+Also done from Wave 0 in the plan: the essential-matrix third axis is the cross product of the first two, and a Reference Twin frame is marked `TWIN` and cannot be saved as a trial.

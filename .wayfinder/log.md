@@ -650,6 +650,20 @@
 
 **Next:** Ready for a device test when the user connects. Do not commit unless asked.
 
+## 2026-12-04 — Wave 0 sync, geometry, and twin provenance
+
+**Agent:** Orchestrator
+**Type:** fix
+**Summary:** The research plan's first correctness fixes are in: local-only takes stay local, another account cannot drain the queue, the essential-matrix axis is a real cross product, and the reference twin cannot be saved as a trial.
+
+**Details:**
+- New research notes 01, 02, 16, 18, 19 and `opencap-parity/README.md` set Wave 0 before any new model or cloud job.
+- `AccountSyncTest` passed, including the owner-queue and local-only reload cases. `SvdCrossTest` passed.
+- The tablet was not visible to adb, so the on-device pass did not run.
+- Files: SessionRepository, OutboxDrainer, KineticDatabase, PoseModels, PosePipelineCoordinator, MocapViewModel, MultiviewLinearAlgebra.
+
+**Next:** Install on the tablet once USB debugging is visible.
+
 
 
 

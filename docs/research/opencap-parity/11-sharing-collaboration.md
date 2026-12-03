@@ -194,7 +194,7 @@ Run against the Firebase Emulator Suite with a debug domain whose `assetlinks.js
 ## 7. How this beats OpenCap
 
 1. **Collaboration.** OpenCap has no collaborators, teams or roles, only a "tester" group [9], and sessions are owner-only or world-public [11]. KineticCap adds owner, editor and viewer roles per project, invite links with use limits, and expiring, revocable view links.
-2. **Less identifying data in the cloud.** OpenCap's server holds the subject's name, birth year, health tags and identified video [2][13]. KineticCap never uploads video, names or signature images. This is pseudonymisation, not de-identification; the cloud copy is still PHI and personal data.
+2. **Less identifying data in the cloud.** OpenCap's server holds the subject's name, birth year, health tags and identified video [2][13]. Video stays on the phone unless the user opts in. The default upload is a de-identified copy that passed the self-audit (08). Names and signature images are never uploaded. This is pseudonymisation, not de-identification; the cloud copy is still PHI and personal data.
 3. **Auditable consent.** OpenCap stores a checkbox and sharing strings [2][3]. KineticCap stores append-only, versioned consents with template hash, collector, server time and withdrawal, and its rules and link function enforce them on every read: no sync, sharing or public view without active consent.
 4. **Safer links.** OpenCap's deep link can carry the auth token and the subject's name in the URL [6]. KineticCap links are capability tokens for one session's stripped data, stored only as a hash, with expiry and revocation.
 5. **Archive.** OpenCap needs a server zip and 1 s polling [1]. KineticCap builds a deterministic, checksummed bundle on the phone, offline, including the consent record.
@@ -248,7 +248,7 @@ Skeptic verdicts and how they were resolved:
 - **Design problem: unobservable acceptance behaviors.** Fixed: emulator, injectable clock, "Run purge now", debug assetlinks; the "within 5 s after going online" withdrawal check now waits for "synced".
 - **Corrections applied:** App Links on Android 14 and lower update only on install or update [29]; OpenCap's deep link also carries `subject_name` [6]; the public API copy zips synchronously, so the async task is inferred from the viewer [1][11].
 - **Missed options added:** signed URLs (F), App Check (K), Tink or SQLCipher (L), Delete User Data extension (M), Cloud Healthcare FHIR store (I), multi-database residency, Assured Workloads, full-range face detector.
-- **License findings:** none block Play. Firebase SDKs, opencap-viewer and opencap-core (Apache-2.0), three.js (MIT), BlazeFace short-range weights (Apache-2.0), Tink (Apache-2.0), SQLCipher for Android (BSD-3-Clause). Copying opencap-viewer text or tag lists requires keeping its attribution.
+- **License findings:** none block Play. Firebase SDKs, opencap-viewer and opencap-core (Apache-2.0), three.js (MIT), BlazeFace full-range weights, the detector 08 uses for de-identification (Apache-2.0 per its HF card metadata [47]), Tink (Apache-2.0), SQLCipher for Android (BSD-3-Clause). Copying opencap-viewer text or tag lists requires keeping its attribution.
 
 ## Sources
 
@@ -298,3 +298,4 @@ Skeptic verdicts and how they were resolved:
 44. Cloud Healthcare API deprecations. https://docs.cloud.google.com/healthcare-api/docs/deprecations
 45. opencap-viewer repository (Apache-2.0). https://github.com/opencap-org/opencap-viewer
 46. firebase/extensions repository (Apache-2.0). https://github.com/firebase/extensions
+47. Hugging Face model card, BlazeFace full-range. https://huggingface.co/litert-community/MediaPipe-FaceDetector-BlazeFace-Full-Range

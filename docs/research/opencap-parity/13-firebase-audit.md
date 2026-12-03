@@ -108,7 +108,7 @@ Priorities:
 - **P1, idempotence.**
   4. Outbox primary key `"$owner:$kind:$entityId"` with `REPLACE`. Each entity has `rev = max(localRev, lastSeenRemoteRev) + 1`, a `writerDeviceId` and a `contentHash`.
   5. One drainer: a process-wide `Mutex` plus a unique one-time expedited WorkManager job with `ExistingWorkPolicy.APPEND_OR_REPLACE` [20]; the periodic job is a fallback. The UI never awaits the network. Each push is wrapped in `withTimeout(20 s)`; the online check uses `NET_CAPABILITY_VALIDATED`.
-  6. Typed documents (section 5.3) under a new path `users/{uid}/s2/{sid}` so old blind-set clients and new clients do not fight over the same documents during rollout.
+  6. Typed documents (section 5.3) written in place at `users/{uid}/sessions/{sid}`, with a rule clause that migrates v1 docs (README D3). Only if there are installed builds outside the team (README Q3) use a new path `users/{uid}/s2/{sid}`, so old blind-set clients and new clients do not fight over the same documents during rollout.
   7. Inbound: `docChanges()` only, strict `>` on `rev`, skip documents with `hasPendingWrites`, write Room only, never rewrite frames files, re-attach on error with backoff. The fallback worker queries `serverUpdatedAt > cursor` and is skipped while the listener is attached.
   8. Split settings: `users/{uid}/settings/shared` (filters, cutoff, augmenter, overlays, tutorial) versus device-only fields that never leave the phone (model, delegate, capture quality, camera, backend URL).
 - **P2, hardening.**
@@ -125,6 +125,8 @@ Fallback: with Firebase unconfigured or signed out, everything works locally wit
 
 ## 5. End-to-end design
 
+> **Superseded in part by the folder README, section 2.3.** Where this section and README D2, D3, D4, D6 or D12 disagree, the README wins: the ordering rule is `rev == resource.rev + 1` (create `rev == 1`) or an exact replay with equal `rev` and `editId` (D2), not `rev >` with a `contentHash` replay; typed docs are written in place at `users/{uid}/sessions/{sid}` unless Q3 reports an installed base, then `s2` (D3); pose frames are one lossless `.kcap` blob at `users/{uid}/blobs/sha256/{hex}` (D4, D12), not `frames-{sha}.bin` under `sessions/{sid}/`; jobs are `jobRequests/{jobId}` (client create-only) plus server-only `jobs/{jobId}` (D6). Lines below are edited to match where they name these; the paragraphs on replay (5.2), denial (5.4), Storage rules (5.5) and jobs (5.6) should be read with the same substitutions.
+
 ### 5.1 Capture to save (on-device)
 
 Record -> `CaptureSession` frames file written atomically (temp file plus rename) -> one Room transaction: `SessionRow(owner, syncPolicy, rev+1, deleted=false, contentHash)` plus `OutboxRow` keyed `owner:kind:id` with `REPLACE` -> UI banner "Session saved" (no network wait) -> enqueue unique expedited work `kinetic-sync-now`.
@@ -133,7 +135,7 @@ Record -> `CaptureSession` frames file written atomically (temp file plus rename
 
 Take the Mutex -> select rows with `owner == currentUid`, `deadLetter == false`, `nextAttemptAt <= now` -> for each row:
 
-1. If backup is on and the session doc does not already record this `framesSha256` (check the Room copy of the last pushed doc, then `getMetadata()` on the Storage path), upload `frames-{sha}.bin`. Rules cannot check that the sha in the path matches the bytes [15], so a re-upload is a full billed upload, not a no-op; this check avoids it.
+1. If backup is on and the session doc does not already record this `framesSha256` (check the Room copy of the last pushed doc, then `getMetadata()` on the Storage path), upload the `.kcap` blob to `users/{uid}/blobs/sha256/{hex}` (README D4, D12). Rules cannot check that the sha in the path matches the bytes [15], so a re-upload is a full billed upload, not a no-op; this check avoids it.
 2. `set()` the typed doc under `withTimeout(20 s)`.
 3. On success, delete the outbox row only if its `rev` is unchanged (compare-and-delete), so an edit made during the push survives.
 4. On permission denied, run the conflict path (5.4).
@@ -143,17 +145,17 @@ With persistence off, an abandoned `set()` may still be queued in memory and com
 
 ### 5.3 Typed document
 
-`users/{uid}/s2/{sid}`:
-`{schemaVersion, rev, writerDeviceId, contentHash, clientUpdatedAtMs, serverUpdatedAt (serverTimestamp), deleted, deletedAt, title, activityTag, createdAt, durationMs, fps, frameCount, modelName, reconstruction, trialId, metrics{...}, framesSha256?, framesBytes?}`
+`users/{uid}/sessions/{sid}` in place (or `users/{uid}/s2/{sid}` only if Q3 reports an installed base; README D3):
+`{schemaVersion, rev, editId, writerDeviceId, contentHash, clientUpdatedAtMs, serverUpdatedAt (serverTimestamp), deleted, deletedAt, title, activityTag, createdAt, durationMs, fps, frameCount, modelName, reconstruction, trialId, metrics{...}, framesSha256?, framesBytes?}`
 
-`contentHash` is a hash of the user-editable fields and `deleted`, used to tell an identical replay from a real conflict.
+`editId` is a random id minted once per local edit and resent unchanged on every retry of that edit; rules use it to tell an identical replay from a real conflict (README D2). `contentHash` is a hash of the user-editable fields and `deleted`, kept as data for the conflict path.
 
 ### 5.4 Conflicts and deletes (fixes to the reviewed design)
 
-The rule only accepts a strictly larger `rev` (or an exact replay). It cannot express "tombstones win ties" or merge. So:
+The rule only accepts `rev == resource.rev + 1` (or an exact replay with equal `rev` and `editId`; README D2). It cannot express "tombstones win ties" or merge. So:
 
 - On denial, server-read the doc (one billed read) and compare:
-  - `remote.contentHash == local.contentHash`: already applied; drop the row.
+  - `remote.editId == local.editId`: already applied; drop the row.
   - Local is a tombstone and remote is not: re-push the tombstone at `remote.rev + 1`. Deletes always win.
   - Remote is a tombstone and local is an edit: apply the tombstone locally (move frames to trash); drop the row.
   - Both are edits with different content: field-level merge against the last-seen base (title and tag from the newer `clientUpdatedAtMs`, metrics from the device that recorded the session), re-push at `remote.rev + 1`. If the same field changed on both sides, keep remote and show a "conflict resolved" notice.
@@ -164,9 +166,9 @@ The rule only accepts a strictly larger `rev` (or an exact replay). It cannot ex
 
 Firestore:
 
-- Explicit matches only: `users/{uid}/s2/{sid}`, `users/{uid}/settings/shared`, `users/{uid}/jobs/{jobId}`. The old `users/{uid}/sessions/{sid}` path stays writable during the transition, then becomes read-only, then deny-all.
+- Explicit matches only: `users/{uid}/sessions/{sid}` (typed, with a clause that migrates v1 docs; README D3), `users/{uid}/settings/shared`, `users/{uid}/jobRequests/{jobId}` (client create-only; afterwards only `cancelRequested` and `retryNonce` may change) and `users/{uid}/jobs/{jobId}` (client read-only; written by the server only) (README D6). Only if Q3 reports an installed base: typed docs go to `users/{uid}/s2/{sid}`, and the old `sessions` path stays writable during the transition, then becomes read-only, then deny-all.
 - `request.auth.uid == uid`; `keys().hasOnly([...])`; type checks; `title.size() <= 200` [9].
-- `rev is int && (resource == null || request.resource.data.rev > resource.data.rev || (request.resource.data.rev == resource.data.rev && request.resource.data.contentHash == resource.data.contentHash))`.
+- `rev is int && ((resource == null && request.resource.data.rev == 1) || (resource != null && (request.resource.data.rev == resource.data.rev + 1 || (request.resource.data.rev == resource.data.rev && request.resource.data.editId == resource.data.editId))))` (README D2).
 - `request.resource.data.schemaVersion >= resource.data.schemaVersion`, so old clients cannot downgrade.
 - `request.resource.data.serverUpdatedAt == request.time`, so a client cannot write an arbitrary cursor value and drop out of other devices' incremental queries [9].
 - `allow delete: if false` (account deletion goes through the extension with admin privileges).
@@ -181,7 +183,7 @@ Rules are tested with the Firestore and Storage emulators and `@firebase/rules-u
 
 ### 5.7 Other devices and UI
 
-Listener on `s2` with `docChanges()` -> skip `hasPendingWrites` -> strict `rev > local` -> Room metadata upsert -> remote tombstone moves any local frames file to trash -> Sessions list recomposes from Room. Opening a stub with backup on downloads `frames-{sha}.bin`, verifies sha256, and unpacks.
+Listener on `sessions` (or `s2` under Q3) with `docChanges()` -> skip `hasPendingWrites` -> strict `rev > local` -> Room metadata upsert -> remote tombstone moves any local frames file to trash -> Sessions list recomposes from Room. Opening a stub with backup on downloads the `.kcap` blob from `users/{uid}/blobs/sha256/{hex}`, verifies sha256, and unpacks.
 
 ### 5.8 Sign-out
 

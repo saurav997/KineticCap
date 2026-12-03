@@ -86,8 +86,8 @@ Notes:
 Why:
 
 - GRF quality is cheap, simulation is not. The ML GRF arm matches the hybrid on vertical GRF and beats simulation by 40-44% [8], and Monocular plus GaitDynamics beat two-camera CV+IK on vertical GRF (9.7 versus 13.6% BW) [18]. That part is an 8.4 MB model [14]. The optimal-control solve needs CasADi/IPOPT plus a per-subject compiled function and tens of minutes on a desktop [1][6], with no Android build.
-- The hybrid's gain on joint moments (29-45%), peak MCF (49%) and KAM impulse (30%) [8] justifies a cloud tier for users who want it. Muscle forces and MCF need a muscle model, which only the cloud tier provides.
-- Licences: every runtime component is Apache-2.0, MIT, BSD, LGPL or EPL, with CC BY 4.0 training data. We exclude opencap-monocular (PolyForm NC) [19], SMPL-based models, and the AddBiomechanics engine (data-sharing clause) [21].
+- The hybrid's gain on joint moments (29% lower error than simulation-only, 45% lower than ML-only, per the [bioRxiv preprint abstract](https://www.biorxiv.org/content/10.64898/2025.12.19.695562v1)), and on peak MCF (49%) and KAM impulse (30%) against simulation- or ML-only with no per-comparator split in the TBME abstract [8], justifies a cloud tier for users who want it. Muscle forces and MCF need a muscle model, which only the cloud tier provides.
+- Licences: every runtime code component is Apache-2.0, MIT, BSD, LGPL or EPL. The training data is CC BY 4.0 as an aggregate [20], but the terms of its 15 source studies are unverified (section 8, licence hygiene), so the GaitDynamics weights Tier 1 ships in the APK need legal review before release. We exclude opencap-monocular (PolyForm NC) [19], SMPL-based models, and the AddBiomechanics engine (data-sharing clause) [21].
 
 **Hard prerequisite.** Tier 1 rests on kinematics this app does not yet produce: scaled-model OpenSim-compatible IK with subtalar, calibrated pelvis translation, and measured foot keypoints. Until those exist (kinematics topic), Tier 1 must refuse or downgrade. Kinetics must be refused for sessions whose pose model synthesises the feet (`OnnxRtmPoseEngine.kt:705-714`).
 
@@ -119,7 +119,7 @@ Runs on `Dispatchers.Default` after Save. Result key: `kKey = sha256(kinHash | m
 - **Image** (`backend/kinetics_job/`, Linux): Python, OpenSim conda, CasADi, IPOPT/MUMPS, `opencap-processing` and `opencap-processing-grf` pinned to commit SHAs, opensimAD binaries vendored into the image (not downloaded per job), GaitDynamics weights pinned by SHA-256. Entry point `run_job.py --job-id`.
 - **Pipelines**: `hybrid-walk` (torque-driven tracking of kinematics plus phone GRF/COP), `muscle` (OpenSimAD, windows of 2 s or less [3], or one squat or sit-to-stand repetition), `muscle-lite` (option F, pending a benchmark), `id-check` (option G).
 - **External functions are per scaled subject model** [6]. Cache them in GCS at `cache/extfn/{sha256(scaled .osim | contact side | treadmill flag)}/`, so a subject's second job skips the compile. Compile time is part of the first job's budget (unmeasured).
-- **Resources**: Cloud Run job, 2 vCPU / 4 GiB, task timeout 60 min, `maxRetries` 1, lease length equal to the timeout plus margin.
+- **Resources**: Cloud Run job, 2 vCPU / 4 GiB, task timeout 3 h per job (the starting value in [15](15-gcp-compute.md) §5.5, tightened after measurement), `maxRetries = 0` so the sweeper owns retries (README D8), lease length equal to the timeout plus margin. Any runtime target (§5.8) must stay strictly below the task timeout.
 - **Cost** at list prices of $0.000018 per vCPU-s and $0.000002 per GiB-s [26]: a 35 min run at 2 vCPU / 4 GiB is 2,100 s × (2 × 0.000018 + 4 × 0.000002) ≈ $0.092. The jobs free tier (240,000 vCPU-s and 450,000 GiB-s per month [26]) covers about 53 such runs, bound by memory, and is shared across the billing account. Delayed jobs get a larger free tier and dynamic pricing [26].
 
 ### 5.4 Storage in Firebase and GCS
@@ -127,7 +127,7 @@ Runs on `Dispatchers.Default` after Save. Result key: `kKey = sha256(kinHash | m
 Firestore:
 
 - `users/{uid}/sessions/{trialId}` gains `kineticsSummary {kKey, source, peakVgrfBwR, peakVgrfBwL, kamPeak1BwHtR, kamPeak1BwHtL, consistencyBw, engineVersion, computedAtMs}`. Last-writer-wins on `updatedAt`, as today.
-- New `users/{uid}/kineticsJobs/{jobId} {trialId, pipeline, kinHash, paramsHash, inputPaths[], status, attempt, leaseUntil, quotaCharged, createdAt, updatedAt, outputs[{path, sha256, bytes}], summary, error}`.
+- Kinetics uses the shared job backbone (README D6): client create-only `users/{uid}/jobRequests/{jobId} {type: 'kinetics', trialId, pipeline, kinHash, paramsHash, inputPaths[], createdAt, cancelRequested?, retryNonce?}` and server-only `users/{uid}/jobs/{jobId} {type: 'kinetics', status, attempt, owner, leaseUntil, quotaCharged, createdAt, updatedAt, outputs[{path, sha256, bytes}], summary, error}`.
 - `users/{uid}/quota/{yyyymmdd} {count}` written only by the server.
 
 Cloud Storage:
@@ -137,7 +137,7 @@ Cloud Storage:
 
 Rules (replacing the current wildcard owner write):
 
-- `kineticsJobs`: the client may `create` only with `status == 'queued'`, `attempt == 0`, `quotaCharged == false`, and no `outputs` or `summary`. The client may never `update` status, outputs, summary, lease or quota fields. Delete only when status is terminal.
+- `jobRequests`: the client may `create` with `type == 'kinetics'` and no server fields; afterwards it may change only `cancelRequested` and `retryNonce` (README D6). `jobs`: client read-only; status, outputs, summary, lease and quota fields are written only by the server. Clients never delete either doc (README D5, D18).
 - Storage `inputs/`: `allow create: if resource == null` with size and content-type limits and no update rule, using granular operations [30]. `kinetics/`: client read-only.
 - App Check enforced on Firestore, Storage and Functions.
 
@@ -148,13 +148,13 @@ On-device: the session JSON gains `kinetics: Map<kKey, KineticsResult>` and `clo
 Every artifact is keyed by its content:
 
 - **On-device result.** Before computing, the engine looks up `kinetics[kKey]`. A hit does no work, so reopening or re-saving an unchanged session never recomputes. This does not depend on bit-identical floating point: the cache hit is what makes it idempotent. Cross-device comparisons use a tolerance, and `engineVersion` and `modelSha` in `kKey` make an engine upgrade a new key rather than a silent overwrite.
-- **Job id.** `jobId = sha256(uid | trialId | kinHash | pipeline | paramsHash)[0:32]`. A double tap or an outbox retry (new outbox kind `KINETICS_JOB_REQUEST`, payload `jobId`) maps to the same id. The client creates the job doc in a transaction that succeeds only if the doc is absent.
+- **Job id.** `jobId = sha256(uid | trialId | kinHash | pipeline | paramsHash)[0:32]`. A double tap or an outbox retry (new outbox kind `KINETICS_JOB_REQUEST`, payload `jobId`) maps to the same id. The client creates the `jobRequests/{jobId}` doc in a transaction that succeeds only if the doc is absent. A user Retry sets `retryNonce` on the same `jobId`; new settings give a new `jobId` (README D8).
 - **Uploads.** The Firebase Android SDK does not expose GCS `ifGenerationMatch` [29]. Instead, the rule allows create only when the object is absent [30], the client stores `sha256` in custom metadata, and on permission-denied it reads the existing object's metadata and treats a matching hash as success.
-- **Trigger.** Firestore triggers are delivered at least once and unordered [27]. The 2nd-gen `onCreate` function runs one transaction: if `quotaCharged` is already true, it exits; otherwise it increments the daily quota counter, sets `quotaCharged = true` and `dispatched = true`, and only then starts the job. A redelivered event finds the flag set and does nothing, so the quota is charged exactly once.
-- **Dispatch.** Cloud Tasks named tasks de-duplicate and return ALREADY_EXISTS, but a name is held for up to 24 h (9 days for `queue.yaml` queues) and named tasks add latency [28]. A deliberate re-run would be swallowed. So the task name is `{jobId}-{attempt}`, or the function calls the Cloud Run Jobs run API directly and relies on the worker lease for de-duplication.
+- **Trigger.** Firestore events are delivered at least once and unordered [27]. On `jobRequests/{jobId}` create, the dispatcher runs one transaction on `jobs/{jobId}`: if `quotaCharged` is already true, it exits; otherwise it creates the job doc as `queued`, increments the daily quota counter and sets `quotaCharged = true`, and only then starts the job. A redelivered event finds the flag set and does nothing, so the quota is charged exactly once.
+- **Dispatch.** Eventarc -> Workflows -> Cloud Run jobs connector, with a 2nd-gen Firestore function as fallback (README D7, [15](15-gcp-compute.md) §5.1). No Cloud Tasks: an HTTP task's dispatch deadline is at most 30 min, shorter than a kinetics run (README D7). A duplicate dispatch is harmless because the worker lease is the de-duplication. Cloud Run `maxRetries = 0`; the sweeper re-queues expired leases, up to 3 attempts, and is the only retry path (README D8).
 - **Worker.** A lease-claim transaction moves `queued` (or `running` with an expired lease) to `running` with `leaseUntil = now + timeout` and `attempt + 1`; a `done` or `failed` job exits 0 at once. It downloads the inputs and verifies `kinHash`, solves with a fixed settings snapshot stored in the output, writes outputs to deterministic paths, then flips `status = done` with the manifest in a single transaction. Readers never see partial results, and a crashed attempt is overwritten by the next one.
 - **Phone merge.** The snapshot listener downloads the manifest files, verifies each `sha256`, and replaces `cloudKinetics[jobId]`; it never appends.
-- **Delete.** A function on session soft-delete removes the trial's `kineticsJobs` docs and Storage prefixes.
+- **Delete.** Clients never delete job docs. The server purge function (README D5, D18) removes the trial's kinetics `jobRequests`/`jobs` docs and Storage prefixes when the trashed session is purged, treating "not found" as success.
 
 ### 5.6 UI
 
@@ -181,7 +181,7 @@ Tier 1, 10 s walking trial. All figures are targets; none is measured on a phone
 
 This budget excludes subject scaling, scaled-model IK with subtalar, and foot-contact refinement. None of these exists on the phone yet. Their cost belongs to the kinematics topic and must be added once measured.
 
-Tier 2: upload of 100-300 KB under 2 s; trigger plus dispatch plus container start, unmeasured; first-job external-function compile, unmeasured; solve times on Cloud Run vCPUs, unmeasured (the only verified reference is 35 min for a squat trial on a server [1]); download and merge under 3 s. User-facing targets (hybrid ≤ 10 min p50, muscle ≤ 60 min p95, push notification when done) are provisional until a benchmark exists.
+Tier 2: upload of 100-300 KB under 2 s; trigger plus dispatch plus container start, unmeasured; first-job external-function compile, unmeasured; solve times on Cloud Run vCPUs, unmeasured (the only verified reference is 35 min for a squat trial on a server [1]); download and merge under 3 s. User-facing targets (hybrid ≤ 10 min p50, muscle ≤ 60 min p95, push notification when done) are provisional until a benchmark exists. The 3 h task timeout (§5.3) sits well above the muscle p95 target, so jobs inside the target are never killed by the timeout.
 
 ## 6. Acceptance behaviors
 
@@ -202,7 +202,7 @@ Tier 2: upload of 100-300 KB under 2 s; trigger plus dispatch plus container sta
 ## 7. How this beats OpenCap
 
 - **On the phone, offline, in seconds.** OpenCap's kinetics are an offline Python and C++ toolchain that users run themselves, at 35 minutes for a squat trial on a server [1][2]. KineticCap would show GRF, joint moments and KAM for walking and running shortly after Save, with no video leaving the device.
-- **One tap for the full simulation.** The hybrid outperforms OpenCap's default simulation on joint moments (29-45%), peak MCF (49%) and KAM impulse (30%) [8]. OpenCap ships neither the hybrid nor the simulation as a button.
+- **One tap for the full simulation.** The hybrid has 29% lower joint-moment error than OpenCap's default simulation (45% lower than ML-only) ([bioRxiv preprint abstract](https://www.biorxiv.org/content/10.64898/2025.12.19.695562v1)). The TBME abstract also reports its largest gains in peak MCF (49%) and KAM impulse (30%), against simulation- or ML-only without saying which [8]. OpenCap ships neither the hybrid nor the simulation as a button.
 - **Results that say when not to trust them.** Every result carries its source and a dynamic-consistency score; OpenCap outputs carry neither.
 - **Idempotent across devices.** Content-addressed results and jobs mean retries never double-charge or diverge.
 - **Commercially usable.** The stack is Apache, MIT, BSD, LGPL and EPL plus CC BY data, unlike opencap-monocular (PolyForm NC) [19] and SMPL-based alternatives.
@@ -263,7 +263,7 @@ Unsupported claims and how they were resolved:
 - **`ifGenerationMatch=0` from the Android SDK.** Not documented for Firebase Storage. Replaced by create-only rules plus a hash check [29][30].
 - **Bit-identical outputs with `intraOpNumThreads = 1`.** Unsourced, and unnecessary: idempotence comes from the `kKey` cache hit.
 
-Design problems fixed: quota charged once by the trigger function with a flag (not by the client); Cloud Tasks name includes the attempt; per-subject external-function cache and vendored binaries; physics estimate gives total GRF only outside gait; acceptance item 3 no longer claims %BW stays fixed when mass changes; kinetics refused for synthesised feet; latency budget states what it excludes; cloud latency targets marked provisional.
+Design problems fixed: quota charged once by the trigger function with a flag (not by the client); kinetics moved onto the shared `jobRequests`/`jobs` backbone with Workflows dispatch, `maxRetries = 0`, sweeper-owned retries, no client deletes and a 3 h task timeout (README D5-D8, D18); per-subject external-function cache and vendored binaries; physics estimate gives total GRF only outside gait; acceptance item 3 no longer claims %BW stays fixed when mass changes; kinetics refused for synthesised feet; latency budget states what it excludes; cloud latency targets marked provisional.
 
 Not checked: licence of the opensimAD SourceForge binaries, licence of the `alanttan/GaitDynamics` Space, ForcePose weights licence, GroundLink licence, the OpenCap Monocular sit-to-stand pipeline details beyond the arXiv text.
 
