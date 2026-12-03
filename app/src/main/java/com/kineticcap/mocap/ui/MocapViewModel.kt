@@ -90,6 +90,10 @@ data class MocapUiState(
     val labProjectId: String? = null,
     val labLines: List<Pair<String, String>> = emptyList(),
     val labTrace: List<Float> = emptyList(),
+    val labX: Float = 0f,
+    val labY: Float = 0f,
+    val labZ: Float = 0f,
+    val labW: Float = 1f,
     val labMissing: String? = null,
     val twoPhone: TwoPhoneUiState = TwoPhoneUiState(),
     val navigateToDestinationSignal: UiDestination? = null
@@ -862,18 +866,43 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
 
     fun playLab(projectId: String) {
         val project = LabCatalog.byId(projectId) ?: return
-        _uiState.update { it.copy(labProjectId = projectId, labMissing = null, labLines = emptyList(), labTrace = emptyList()) }
+        _uiState.update {
+            it.copy(
+                labProjectId = projectId,
+                labMissing = null,
+                labLines = emptyList(),
+                labTrace = emptyList(),
+                labX = 0f,
+                labY = 0f,
+                labZ = 0f,
+                labW = 1f
+            )
+        }
         labHub.start(project) { reading ->
             _uiState.update { state ->
-                val trace = if (reading.trace.isNaN()) state.labTrace else (state.labTrace + reading.trace).takeLast(96)
-                state.copy(labLines = reading.lines, labMissing = reading.missing, labTrace = trace)
+                if (state.labProjectId != project.id) {
+                    state
+                } else {
+                    val trace = if (reading.trace.isNaN()) state.labTrace else (state.labTrace + reading.trace).takeLast(96)
+                    state.copy(
+                        labLines = reading.lines,
+                        labMissing = reading.missing,
+                        labTrace = trace,
+                        labX = reading.x,
+                        labY = reading.y,
+                        labZ = reading.z,
+                        labW = reading.w
+                    )
+                }
             }
         }
     }
 
     fun stopLab() {
         labHub.stop()
-        _uiState.update { it.copy(labProjectId = null, labLines = emptyList(), labTrace = emptyList(), labMissing = null) }
+        _uiState.update {
+            it.copy(labProjectId = null, labLines = emptyList(), labTrace = emptyList(), labX = 0f, labY = 0f, labZ = 0f, labW = 1f, labMissing = null)
+        }
     }
 
     fun signInWithGoogle(activityContext: android.content.Context) {

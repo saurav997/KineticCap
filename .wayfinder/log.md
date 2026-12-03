@@ -468,6 +468,71 @@
 
 **Next:** Do not commit unless asked.
 
+## 2026-12-03 — Lab frame and scales
+
+**Agent:** Frontend
+**Type:** feat
+**Summary:** The open Lab measurement draws its frame, a named value scale, and a short time scale.
+
+**Details:**
+- Vector projects draw the device triad. Teal is +x, amber is +y, the dot is +z out of the screen. The triad follows the hardware axes when the display turns.
+- Inclination and attitude use the same angle math as the numbers. Pressure, light, and proximity name the quantity and skip the triad.
+- The graph is labeled with the plotted quantity and unit. Tick numbers include the low sample, the high sample, and the current value. Time runs from about −(n−1)/rate to 0.
+- `LabGraphTest` and `LabMathTest` passed. The tablet shows the frame on acceleration and the illuminance scale on light.
+
+**Next:** Do not commit unless asked.
+
+## 2026-12-03 — Lab scale reads upward
+
+**Agent:** Frontend
+**Type:** fix
+**Summary:** Lab tick numbers now sit on the graph with the larger value at the top, and the device triad shows which way the measured vector points.
+
+**Details:**
+- `labTickPlaces` puts the highest tick at the top of the plot. The labeled ticks are the low sample, the high sample, and the current value. The trace uses the same padded ends, so the line does not sit on the border.
+- Time is still `−(n−1)/rate` on the left and `0` on the right.
+- Vector and inclination figures draw arrowheads on +x and +y. A ring means the vector points out of the screen; a cross means it points in. Pressure, light, and proximity still name the quantity and skip the triad.
+- `LabGraphTest` (6) and `LabMathTest` (5) passed, failures 0. The new case is `tickPlacesPutTheHighValueAboveTheLowValue`.
+
+**Next:** Do not commit unless asked.
+
+## 2026-12-03 — Lab scale checked on the tablet
+
+**Agent:** Tester
+**Type:** test
+**Summary:** Lab unit tests now lock every built-in name, unit, and rate span, and the tablet shows the frame with the high tick at the top.
+
+**Details:**
+- `LabGraphTest` asserts each built-in quantity and unit, a time span of `(n−1)/rate`, and Natural plus Quarter display turns. Six graph tests and five math tests passed.
+- Installed `app-debug.apk` on `R5GL70YS0LX` only. Acceleration shows the triad and `−1.90s` to `0`. Light names illuminance in lx with `−2.60s` to `0`.
+
+**Next:** Do not commit unless asked.
+
+## 2026-12-03 — Lab axes follow the display turn
+
+**Agent:** Frontend
+**Type:** fix
+**Summary:** A turned display keeps +X and +Y on the hardware edges, and a new Lab project no longer shows the previous sensor.
+
+**Details:**
+- ROTATION_90 draws +X up and +Y left. ROTATION_270 draws +X down and +Y right. Natural and 180 were already right.
+- Starting a project clears the sample buffer and the on-screen x, y, z, and w. Attitude uses one quaternion w for the numbers and the figure.
+- `LabGraphTest` and `LabMathTest` passed, including `aMissingQuaternionWIsZeroWhenTheVectorIsAlreadyUnitLength`.
+
+**Next:** Do not commit unless asked.
+
+## 2026-12-03 — Lab sample stays with its sensor
+
+**Agent:** Backend
+**Type:** fix
+**Summary:** Switching a Lab measurement waits for the old sensor thread, then ignores any sample that belongs to the previous registration.
+
+**Details:**
+- `stop` joins the handler thread before clearing the buffer. Writes and ticker reads both check the registration id.
+- A queued acceleration sample cannot become the first light reading. `LabSampleBufferTest` covers that case. Graph and math tests still pass.
+
+**Next:** Do not commit unless asked.
+
 
 
 

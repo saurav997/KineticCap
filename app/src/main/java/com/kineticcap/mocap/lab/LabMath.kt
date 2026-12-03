@@ -42,6 +42,16 @@ object LabMath {
      * Yaw, pitch, and roll in degrees from an Android rotation vector.
      * x, y, z are the vector part. w is the scalar. A level phone facing north is about 0, 0, 0.
      */
+    /**
+     * Quaternion w for a rotation vector. A reported w is kept.
+     * Otherwise w is sqrt(1-x²-y²-z²), or 0 when that square is not positive.
+     */
+    fun rotationVectorW(x: Float, y: Float, z: Float, reported: Float?): Float {
+        reported?.let { return it }
+        val spare = 1f - x * x - y * y - z * z
+        return if (spare > 0f) sqrt(spare) else 0f
+    }
+
     fun attitudeDegrees(x: Float, y: Float, z: Float, w: Float): Triple<Float, Float, Float> {
         val r1 = 2f * (x * y - w * z)
         val r4 = 1f - 2f * (x * x + z * z)

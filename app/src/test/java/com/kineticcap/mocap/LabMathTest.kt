@@ -24,6 +24,19 @@ class LabMathTest {
     }
 
     @Test
+    fun aMissingQuaternionWIsZeroWhenTheVectorIsAlreadyUnitLength() {
+        val w = LabMath.rotationVectorW(1f, 0f, 0f, reported = null)
+        assertEquals(0.0, w.toDouble(), 0.001)
+        val readout = LabMath.attitudeDegrees(1f, 0f, 0f, w)
+        val figure = com.kineticcap.mocap.lab.labFigure(
+            "attitude", 1f, 0f, 0f, w, com.kineticcap.mocap.lab.LabTurn.Natural
+        )
+        assertEquals(readout.second.toDouble(), figure.pitchDeg.toDouble(), 0.01)
+        assertEquals(0.0, readout.second.toDouble(), 0.01)
+        assertEquals(0.5, LabMath.rotationVectorW(1f, 0f, 0f, reported = 0.5f).toDouble(), 0.001)
+    }
+
+    @Test
     fun aLevelPhoneHasZeroAttitude() {
         val (yaw, pitch, roll) = LabMath.attitudeDegrees(0f, 0f, 0f, 1f)
         assertEquals(0.0, yaw.toDouble(), 0.01)

@@ -120,3 +120,8 @@ These are not finished and are not shipped:
 - 2026-12-03 — A Lab stop in the manner of phyphox is specified in `docs/phyphox_lab_spec.md`. The raw acceleration project is on the tablet. z and the absolute value sat within about 0.1 m/s² of phyphox. The rest of the catalogue is not built.
 - 2026-12-03 — Lab includes Attitude: yaw, pitch, and roll from the rotation sensor. The tutorial has a step for it. Inclination remains pitch and roll from gravity only.
 - 2026-12-03 — Lab leads with a live instrument panel: a teal trace, large tabular numbers, and the project list underneath.
+- 2026-12-03 — The open Lab measurement draws its device frame, names the graphed quantity with tick values, and marks time from the start of the trace to now.
+- 2026-12-03 — Lab tick numbers sit on the graph with the larger value at the top. A ring on the device triad means the measured vector points out of the screen; a cross means it points in.
+- 2026-12-03 — On the tablet, Acceleration with g shows the device triad and a time span ending at 0, and Light names illuminance in lx on the same kind of scale.
+- 2026-12-03 — Turning the display keeps the Lab triad on the phone's hardware axes. Switching measurements clears the previous sample before the next sensor reports.
+- 2026-12-03 — A Lab sample stays with the sensor that produced it. Changing the measurement drops a reading that was already queued for the previous one.
