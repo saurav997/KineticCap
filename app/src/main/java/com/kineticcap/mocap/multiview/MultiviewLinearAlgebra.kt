@@ -357,7 +357,7 @@ object MultiviewLinearAlgebra {
         return Triple(sqrt(2.0) / meanDist, cx, cy)
     }
 
-    private fun svd3x3Proper(m: DoubleArray): Pair<DoubleArray, DoubleArray> {
+    internal fun svd3x3Proper(m: DoubleArray): Pair<DoubleArray, DoubleArray> {
         val mtm = DoubleArray(9)
         for (i in 0 until 3) {
             for (j in 0 until 3) {
@@ -397,7 +397,7 @@ object MultiviewLinearAlgebra {
         val u2 = doubleArrayOf(
             u0[1] * u1[2] - u0[2] * u1[1],
             u0[2] * u1[0] - u0[0] * u1[2],
-            u0[0] * u1[1] - u0[1] * u0[0]
+            u0[0] * u1[1] - u0[1] * u1[0]
         )
 
         val u = doubleArrayOf(
