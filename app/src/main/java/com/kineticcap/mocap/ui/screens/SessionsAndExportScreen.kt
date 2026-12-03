@@ -493,8 +493,9 @@ private fun SessionCardChip(
                 color = c.inkPrimary
             )
             val suffix = if (is3d) "  3D DLT" else ""
+            val qc = if (session.qcReasons.isEmpty()) "" else "   ${session.qcReasons.joinToString(", ")}"
             Text(
-                text = String.format(Locale.US, "%.1fs   %d frames%s", session.durationMs / 1000f, session.frameCount, suffix),
+                text = String.format(Locale.US, "%.1fs   %d frames%s%s", session.durationMs / 1000f, session.frameCount, suffix, qc),
                 style = TabularTelemetryStyle.copy(
                     fontSize = 11.sp,
                     color = if (is3d) c.sagittalTeal else c.inkSecondary

@@ -99,6 +99,24 @@ private val STUDIO_QUICK_MODELS = listOf(
 )
 
 @Composable
+private fun CaptureNote(text: String, tag: String, warn: Boolean) {
+    if (text.isEmpty()) return
+    val c = KineticTheme.colors
+    Text(
+        text = text,
+        modifier = Modifier
+            .testTag(tag)
+            .background(
+                if (warn) c.contralateralAmber.copy(alpha = 0.94f) else c.surfacePanel.copy(alpha = 0.94f),
+                RoundedCornerShape(8.dp)
+            )
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        style = MaterialTheme.typography.labelMedium,
+        color = if (warn) c.onAccent else c.sagittalTeal
+    )
+}
+
+@Composable
 fun CaptureStudioScreen(
     uiState: MocapUiState,
     onRequestCameraPermission: () -> Unit,
@@ -517,6 +535,27 @@ private fun ViewportPanel(
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            val still = uiState.cameraStillSentence
+            val stillWarn = still.startsWith("Hold") || still.startsWith("Camera moved")
+            Text(
+                text = still,
+                modifier = Modifier
+                    .testTag("camera_still")
+                    .background(
+                        if (stillWarn) c.contralateralAmber.copy(alpha = 0.94f) else c.surfacePanel.copy(alpha = 0.94f),
+                        RoundedCornerShape(8.dp)
+                    )
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                style = MaterialTheme.typography.labelMedium,
+                color = if (stillWarn) c.onAccent else c.inkPrimary
+            )
+            CaptureNote(uiState.deviceHotSentence, "device_hot", warn = true)
+            CaptureNote(uiState.readySentence, "capture_ready", warn = false)
+            CaptureNote(uiState.moreSentence, "capture_more", warn = true)
+            CaptureNote(uiState.darkSentence, "too_dark", warn = true)
+            CaptureNote(uiState.lowFpsSentence, "low_fps", warn = true)
+            CaptureNote(uiState.headSentence, "framing_head", warn = true)
+            CaptureNote(uiState.framingSentence, "framing_feet", warn = true)
             if (uiState.isRecording) {
                 Row(
                     modifier = Modifier

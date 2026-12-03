@@ -6,6 +6,8 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.view.Surface
 import android.view.WindowManager
@@ -21,7 +23,10 @@ import com.kineticcap.mocap.domain.model.Vec3
 class DeviceSensorAndThermalMonitor(
     context: Context,
     private val onGravityUpdated: (Vec3) -> Unit,
-    private val onThermalChanged: (label: String, throttleLevel: Int) -> Unit
+    private val onThermalChanged: (label: String, throttleLevel: Int) -> Unit,
+    private val onGyroSample: (tNs: Long, x: Float, y: Float, z: Float) -> Unit = { _, _, _, _ -> },
+    private val onHeadroom: (Float) -> Unit = {},
+    private val onLux: (Float) -> Unit = {}
 ) : SensorEventListener {
 
     private val appContext = context.applicationContext
@@ -29,9 +34,15 @@ class DeviceSensorAndThermalMonitor(
     private val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
     private val windowManager = appContext.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
     private var thermalListener: Any? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var heatTask: Runnable? = null
 
     @Volatile
     var isFrontCameraActive: Boolean = false
+
+    @Volatile
+    var hasGyro: Boolean = false
+        private set
 
     private var smoothedGravity = Vec3(0f, -9.81f, 0f)
 
@@ -40,6 +51,14 @@ class DeviceSensorAndThermalMonitor(
             ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         gravitySensor?.let {
             sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
+        }
+        val gyro = sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+        hasGyro = gyro != null
+        gyro?.let {
+            sensorManager?.registerListener(this, it, 10_000)
+        }
+        sensorManager?.getDefaultSensor(Sensor.TYPE_LIGHT)?.let {
+            sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && powerManager != null) {
@@ -54,9 +73,20 @@ class DeviceSensorAndThermalMonitor(
         } else {
             onThermalChanged("Nominal", 0)
         }
+        val task = object : Runnable {
+            override fun run() {
+                if (heatTask !== this) return
+                onHeadroom(readHeadroom())
+                mainHandler.postDelayed(this, HEAT_POLL_MS)
+            }
+        }
+        heatTask = task
+        mainHandler.post(task)
     }
 
     fun stop() {
+        heatTask?.let { mainHandler.removeCallbacks(it) }
+        heatTask = null
         sensorManager?.unregisterListener(this)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && powerManager != null) {
             (thermalListener as? PowerManager.OnThermalStatusChangedListener)?.let {
@@ -69,6 +99,14 @@ class DeviceSensorAndThermalMonitor(
     override fun onSensorChanged(event: SensorEvent?) {
         val values = event?.values ?: return
         if (values.size < 3) return
+        if (event.sensor?.type == Sensor.TYPE_GYROSCOPE) {
+            onGyroSample(event.timestamp, values[0], values[1], values[2])
+            return
+        }
+        if (event.sensor?.type == Sensor.TYPE_LIGHT) {
+            onLux(values[0])
+            return
+        }
         val rawG = GravityAligner.mapDeviceSensorToCameraGravity(
             sensorX = values[0],
             sensorY = values[1],
@@ -99,7 +137,15 @@ class DeviceSensorAndThermalMonitor(
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
+    /** One forecast every five seconds. The platform asks callers not to poll faster than about once a second. */
+    private fun readHeadroom(): Float {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return Float.NaN
+        return runCatching { powerManager?.getThermalHeadroom(10) ?: Float.NaN }.getOrDefault(Float.NaN)
+    }
+
     companion object {
+        private const val HEAT_POLL_MS = 5_000L
+
         fun mapThermalStatus(status: Int): Pair<String, Int> = when (status) {
             0 -> "Nominal" to 0 // THERMAL_STATUS_NONE
             1 -> "Cool / Light" to 0 // THERMAL_STATUS_LIGHT

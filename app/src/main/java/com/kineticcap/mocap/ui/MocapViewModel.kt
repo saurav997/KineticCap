@@ -9,6 +9,44 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.viewModelScope
 import com.kineticcap.mocap.biomechanics.GravityAligner
+import com.kineticcap.mocap.capture.RotationWindow
+import com.kineticcap.mocap.capture.cameraStill
+import com.kineticcap.mocap.capture.cameraStillSentence
+import com.kineticcap.mocap.capture.AIMED_AWAY_REASON
+import com.kineticcap.mocap.capture.DEVICE_HOT_REASON
+import com.kineticcap.mocap.capture.FRAME_GAP_REASON
+import com.kineticcap.mocap.capture.KNEES_OUT_REASON
+import com.kineticcap.mocap.capture.LEG_BLOCKED_REASON
+import com.kineticcap.mocap.capture.PHONE_TILTED_REASON
+import com.kineticcap.mocap.capture.SHOULDERS_OUT_REASON
+import com.kineticcap.mocap.capture.TakeTally
+import com.kineticcap.mocap.capture.TOO_CLOSE_REASON
+import com.kineticcap.mocap.capture.TOO_FAR_REASON
+import com.kineticcap.mocap.capture.bodyFrame
+import com.kineticcap.mocap.capture.cameraAimedAway
+import com.kineticcap.mocap.capture.frameGap
+import com.kineticcap.mocap.capture.moreSentences
+import com.kineticcap.mocap.capture.phoneTilted
+import com.kineticcap.mocap.capture.preRollIndexes
+import com.kineticcap.mocap.capture.readySentence
+import com.kineticcap.mocap.capture.LOW_FPS_REASON
+import com.kineticcap.mocap.capture.TIME_LIMIT_REASON
+import com.kineticcap.mocap.capture.TOO_DARK_REASON
+import com.kineticcap.mocap.capture.lowFrameRate
+import com.kineticcap.mocap.capture.lowFrameRateSentence
+import com.kineticcap.mocap.capture.timeLimitReached
+import com.kineticcap.mocap.capture.tooDark
+import com.kineticcap.mocap.capture.tooDarkSentence
+import com.kineticcap.mocap.capture.FEET_OUT_REASON
+import com.kineticcap.mocap.capture.HEAD_OUT_REASON
+import com.kineticcap.mocap.capture.deviceHotForSession
+import com.kineticcap.mocap.capture.deviceHotSentence
+import com.kineticcap.mocap.capture.camerasMovedForSolve
+import com.kineticcap.mocap.capture.feetOutOfView
+import com.kineticcap.mocap.capture.feetWarnForSession
+import com.kineticcap.mocap.capture.framingSentence
+import com.kineticcap.mocap.capture.headOutOfView
+import com.kineticcap.mocap.capture.headSentence
 import com.kineticcap.mocap.biomechanics.JointAngleCalculator
 import com.kineticcap.mocap.camera.CameraPoseController
 import com.kineticcap.mocap.camera.CameraZoom
@@ -85,6 +123,14 @@ data class MocapUiState(
     val lastExportPreviewTitle: String? = null,
     val lastExportPreviewSnippet: String? = null,
     val statusBannerMessage: String? = null,
+    val cameraStillSentence: String = "Checking whether the phone is still.",
+    val framingSentence: String = "",
+    val headSentence: String = "",
+    val deviceHotSentence: String = "",
+    val lowFpsSentence: String = "",
+    val darkSentence: String = "",
+    val moreSentence: String = "",
+    val readySentence: String = "",
     val syncStatusLabel: String = "Sync is not set up. Recording stays on this phone.",
     val accountEmail: String? = null,
     val labProjectId: String? = null,
@@ -112,6 +158,18 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
     private val preRollRing = PreRollLandmarkRing(windowMs = 3_000L, maxFrames = 120)
     private var recordingStartElapsedMs = 0L
     private var recordingStartGravity: Vec3 = Vec3(0f, -9.81f, 0f)
+    private val rotationWindow = RotationWindow()
+    private var peakWindowDeg = 0f
+    private val frameX = FloatArray(33)
+    private val frameY = FloatArray(33)
+    private val frameC = FloatArray(33)
+    private val tally = TakeTally()
+    private var latestHeadroom = Float.NaN
+    private var latestThrottle = 0
+    private var latestLux = Float.NaN
+    private var timeLimitStopRequested = false
+    private var lastPoseTimestampMs = 0L
+    private var readySinceElapsedMs = 0L
     private var activeTwoPhoneTrialId: String? = null
     private var activeTwoPhoneRole: TwoPhoneRole = TwoPhoneRole.NONE
 
@@ -166,10 +224,35 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
                 cameraRollDeg = roll
             )
             coordinator.updateCalibration(updatedCal)
+            if (_uiState.value.isRecording) tally.noteTilt(roll, pitch)
             _uiState.update { it.copy(calibration = updatedCal) }
         },
         onThermalChanged = { label, level ->
             coordinator.updateThermalState(label, level)
+            latestThrottle = level
+            if (_uiState.value.isRecording && level >= 2) tally.severe = true
+            publishHeat()
+        },
+        onGyroSample = { tNs, x, y, z ->
+            val deg = rotationWindow.add(tNs, x, y, z)
+            if (_uiState.value.isRecording && deg > peakWindowDeg) peakWindowDeg = deg
+            val sentence = cameraStillSentence(deg, hasGyro = true, peakMoved = peakWindowDeg >= 2f)
+            if (sentence != _uiState.value.cameraStillSentence) {
+                _uiState.update { it.copy(cameraStillSentence = sentence) }
+            }
+        },
+        onHeadroom = { headroom ->
+            latestHeadroom = headroom
+            if (_uiState.value.isRecording) tally.noteHeadroom(headroom)
+            publishHeat()
+        },
+        onLux = { lux ->
+            latestLux = lux
+            if (_uiState.value.isRecording) tally.noteLux(tooDark(lux))
+            val sentence = tooDarkSentence(lux)
+            if (sentence != _uiState.value.darkSentence) {
+                _uiState.update { it.copy(darkSentence = sentence) }
+            }
         }
     )
 
@@ -213,6 +296,9 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         sensorMonitor.start()
+        if (!sensorMonitor.hasGyro) {
+            _uiState.update { it.copy(cameraStillSentence = cameraStillSentence(0f, hasGyro = false, peakMoved = false)) }
+        }
         viewModelScope.launch {
             twoPhoneCoordinator.state.collect { tp ->
                 _uiState.update { it.copy(twoPhone = tp) }
@@ -262,6 +348,13 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun publishHeat() {
+        val sentence = deviceHotSentence(latestHeadroom, latestThrottle)
+        if (sentence != _uiState.value.deviceHotSentence) {
+            _uiState.update { it.copy(deviceHotSentence = sentence) }
+        }
+    }
+
     private fun publishProcessedFrame(
         frame: PoseFrame,
         telemetry: PerformanceTelemetry,
@@ -271,23 +364,80 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         var recElapsed = 0L
         var recCount = 0
-        val recording = _uiState.value.isRecording
+        var recording = _uiState.value.isRecording
         if (recording && frame.landmarks.size >= 33) {
             synchronized(recordedBuffer) {
                 recordedBuffer.add(frame)
                 recCount = recordedBuffer.size
             }
             recElapsed = (SystemClock.elapsedRealtime() - recordingStartElapsedMs).coerceAtLeast(0L)
+            if (timeLimitReached(recElapsed) && !timeLimitStopRequested) {
+                timeLimitStopRequested = true
+                finishAndSaveRecording(triggeredRemotely = false, timeLimitHit = true)
+                recording = false
+                recElapsed = 0L
+                recCount = 0
+            }
         } else if (recording) {
             synchronized(recordedBuffer) { recCount = recordedBuffer.size }
             recElapsed = (SystemClock.elapsedRealtime() - recordingStartElapsedMs).coerceAtLeast(0L)
+            if (timeLimitReached(recElapsed) && !timeLimitStopRequested) {
+                timeLimitStopRequested = true
+                finishAndSaveRecording(triggeredRemotely = false, timeLimitHit = true)
+                recording = false
+                recElapsed = 0L
+                recCount = 0
+            }
         } else if (frame.landmarks.size >= 33) {
             preRollRing.push(frame)
         }
 
+        var framing = _uiState.value.framingSentence
+        var head = _uiState.value.headSentence
+        val fpsLine = lowFrameRateSentence(telemetry.currentFps)
+        val gapMs = if (lastPoseTimestampMs > 0L) frame.timestampMs - lastPoseTimestampMs else 0L
+        lastPoseTimestampMs = frame.timestampMs
+        if (recording) tally.noteGap(gapMs)
+        var flags = bodyFrame(FloatArray(0), FloatArray(0), FloatArray(0))
+        if (frame.landmarks.size >= 33) {
+            for (index in 0 until 33) {
+                val point = frame.landmarks[index]
+                frameX[index] = point.normX
+                frameY[index] = point.normY
+                frameC[index] = point.confidence
+            }
+            val feetOut = feetOutOfView(frameX, frameY, frameC)
+            val headOut = headOutOfView(frameX, frameY, frameC)
+            flags = bodyFrame(frameX, frameY, frameC)
+            if (recording) tally.notePose(feetOut, headOut, flags)
+            val sentence = framingSentence(feetOut)
+            if (sentence != framing) framing = sentence
+            val headLine = headSentence(headOut)
+            if (headLine != head) head = headLine
+        }
+        val cal = _uiState.value.calibration
+        val moreBase = moreSentences(flags, cal.cameraRollDeg, cal.cameraPitchDeg, gapMs)
+        val more = if (cal.isCalibrated || moreBase.isEmpty()) {
+            if (cal.isCalibrated) moreBase else "Calibrate neutral."
+        } else {
+            "$moreBase Calibrate neutral."
+        }
+        val stillLine = _uiState.value.cameraStillSentence
+        val clear = flags.personSeen && cal.isCalibrated && more.isEmpty() && framing.isEmpty() && head.isEmpty() &&
+            fpsLine.isEmpty() && _uiState.value.darkSentence.isEmpty() &&
+            _uiState.value.deviceHotSentence.isEmpty() && stillLine.startsWith("Camera still")
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (!clear) readySinceElapsedMs = 0L else if (readySinceElapsedMs == 0L) readySinceElapsedMs = nowElapsed
+        val ready = readySentence(if (readySinceElapsedMs == 0L) 0L else nowElapsed - readySinceElapsedMs)
+
         _uiState.update {
             it.copy(
                 liveFrame = frame,
+                framingSentence = framing,
+                headSentence = head,
+                lowFpsSentence = fpsLine,
+                moreSentence = more,
+                readySentence = ready,
                 liveFrameWidth = frameWidth,
                 liveFrameHeight = frameHeight,
                 isLiveMirrored = isMirrored,
@@ -461,13 +611,24 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
         activeTwoPhoneTrialId = null
         activeTwoPhoneRole = TwoPhoneRole.NONE
         recordingStartGravity = _uiState.value.calibration.gravityVectorCam
-        synchronized(recordedBuffer) { recordedBuffer.clear() }
+        peakWindowDeg = 0f
+        tally.reset()
+        timeLimitStopRequested = false
+        lastPoseTimestampMs = 0L
+        readySinceElapsedMs = 0L
+        val preRoll = preRollRing.drainSnapshot()
+        val keep = preRollIndexes(preRoll.map { it.timestampMs }).toSet()
+        synchronized(recordedBuffer) {
+            recordedBuffer.clear()
+            preRoll.forEachIndexed { index, frame -> if (index in keep) recordedBuffer.add(frame) }
+        }
+        lastPoseTimestampMs = preRoll.lastOrNull()?.timestampMs ?: 0L
         recordingStartElapsedMs = SystemClock.elapsedRealtime()
         _uiState.update {
             it.copy(
                 isRecording = true,
                 recordingElapsedMs = 0L,
-                recordedFrameCount = 0,
+                recordedFrameCount = keep.size,
                 statusBannerMessage = null
             )
         }
@@ -479,6 +640,11 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
         pendingHubStream = null
         pendingGuestStream = null
         recordingStartGravity = _uiState.value.calibration.gravityVectorCam
+        peakWindowDeg = 0f
+        tally.reset()
+        timeLimitStopRequested = false
+        lastPoseTimestampMs = 0L
+        readySinceElapsedMs = 0L
         val preRoll = preRollRing.drainSnapshot()
         synchronized(recordedBuffer) {
             recordedBuffer.clear()
@@ -495,7 +661,7 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun finishAndSaveRecording(triggeredRemotely: Boolean) {
+    private fun finishAndSaveRecording(triggeredRemotely: Boolean, timeLimitHit: Boolean = false) {
         val captured: List<PoseFrame>
         synchronized(recordedBuffer) {
             captured = recordedBuffer.toList()
@@ -522,6 +688,20 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
+        val gravityDrift = Vec3.angleDegrees(recordingStartGravity, stopGravity)
+        val still = cameraStill(
+            peakWindowDeg = peakWindowDeg,
+            gravityDriftDeg = gravityDrift,
+            hasGyro = sensorMonitor.hasGyro
+        )
+        val camerasMoved = camerasMovedForSolve(gravityDrift, still)
+        val rawFps = captured.size * 1000f / durationMs
+        val qcReasons = tally.reasons(
+            stillReasons = still.reasons,
+            rawFps = rawFps,
+            timeLimitHit = timeLimitHit,
+            neutralMissing = !stateSnapshot.calibration.isCalibrated
+        )
         val fps = ((captured.size * 1000f) / durationMs).coerceIn(5f, 120f)
         val tag = stateSnapshot.selectedActivityTag
         val sessionNumber = stateSnapshot.sessions.size + 1
@@ -541,7 +721,9 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
             frameWidth = stateSnapshot.liveFrameWidth.coerceAtLeast(1),
             frameHeight = stateSnapshot.liveFrameHeight.coerceAtLeast(1),
             reconstruction = Reconstruction.Monocular,
-            trialId = trialId
+            trialId = trialId,
+            qcStatus = if (qcReasons.isEmpty()) "PASS" else "WARN",
+            qcReasons = qcReasons
         )
 
         viewModelScope.launch {
@@ -557,14 +739,15 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
                     playbackFrameIndex = 0,
                     syncStatusLabel = syncLbl,
                     statusBannerMessage = if (trialId == null) {
-                        String.format(Locale.US, "Session saved (%d frames at %.1f fps)", captured.size, fps)
+                        val saved = String.format(Locale.US, "Session saved (%d frames at %.1f fps)", captured.size, fps)
+                        val lead = if (timeLimitHit) "Time limit reached, trial saved. " else ""
+                        if (qcReasons.isEmpty()) lead + saved else "$lead$saved. ${qcReasons.joinToString(". ")}."
                     } else null
                 )
             }
 
             if (trialId != null) {
-                val movedTooMuch = Vec3.angleDegrees(recordingStartGravity, stopGravity) > 5.0f
-                val streamGravity = if (movedTooMuch) {
+                val streamGravity = if (camerasMoved) {
                     Vec3(Float.NaN, Float.NaN, Float.NaN)
                 } else {
                     recordingStartGravity
@@ -587,10 +770,10 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         _uiState.update {
                             it.copy(
-                                statusBannerMessage = if (sent) {
-                                    "Sent 2D landmarks to hub phone. Local monocular trial kept."
-                                } else {
-                                    MultiviewTriangulator.ERR_OTHER_PHONE_LEFT
+                                statusBannerMessage = when {
+                                    !sent -> MultiviewTriangulator.ERR_OTHER_PHONE_LEFT
+                                    camerasMoved -> "Sent the trial. The cameras moved, so the hub will not solve it."
+                                    else -> "Sent 2D landmarks to hub phone. Local monocular trial kept."
                                 }
                             )
                         }

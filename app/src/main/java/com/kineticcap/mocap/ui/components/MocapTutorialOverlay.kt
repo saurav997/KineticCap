@@ -218,7 +218,7 @@ fun TutorialModeContextBanner(
         UiDestination.RECORD -> if (isTwoPhoneMode) {
             "Two-phone 3D checklist: 1. Same Wi-Fi + scan Hub QR   2. Tap Record on both   3. Face hub & raise both arms once"
         } else {
-            "Single-phone checklist: Stand 2.5–3.5 m back so head and feet stay visible. Switch to Two phones for true DLT 3D."
+            "Single-phone checklist: Stand 2.5–3.5 m back so head and feet stay visible. The corner says when the phone is still."
         }
         UiDestination.SETUP -> "Calibration checklist: Enter height & mass, set phone upright on a steady tripod, and hold a 3s neutral stance."
         UiDestination.SESSIONS -> "Replay & export: Drag the waveform to inspect bilateral symmetry, then export TRC or MOT for OpenSim."

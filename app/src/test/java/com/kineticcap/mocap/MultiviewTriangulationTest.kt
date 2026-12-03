@@ -206,7 +206,46 @@ class MultiviewTriangulationTest {
             MultiviewTriangulator.ERR_CAMERAS_MOVED,
             (movedOutcome as MultiviewSolveOutcome.Failure).message
         )
+
+        val pannedHub = streamWithGravity(fixture.hub, Vec3(Float.NaN, Float.NaN, Float.NaN))
+        val panned = MultiviewTriangulator.solveTwoPhoneTrial(
+            trialId = fixture.trialId,
+            title = "Panned Rig",
+            activityTag = "Deep Squat",
+            hub = pannedHub,
+            guest = fixture.guest,
+            hubCalibration = fixture.calibration
+        )
+        assertTrue(panned is MultiviewSolveOutcome.Failure)
+        assertEquals(
+            MultiviewTriangulator.ERR_CAMERAS_MOVED,
+            (panned as MultiviewSolveOutcome.Failure).message
+        )
     }
+
+    private fun streamWithGravity(source: com.kineticcap.mocap.multiview.PoseStreamSoA, gravity: Vec3) =
+        com.kineticcap.mocap.multiview.PoseStreamSoA(
+            frameCount = source.frameCount,
+            landmarkCount = source.landmarkCount,
+            frameWidth = source.frameWidth,
+            frameHeight = source.frameHeight,
+            focalLengthMm = source.focalLengthMm,
+            sensorWidthMm = source.sensorWidthMm,
+            sensorHeightMm = source.sensorHeightMm,
+            cropLeft = source.cropLeft,
+            cropTop = source.cropTop,
+            cropWidth = source.cropWidth,
+            cropHeight = source.cropHeight,
+            gravityX = gravity.x,
+            gravityY = gravity.y,
+            gravityZ = gravity.z,
+            subjectHeightM = source.subjectHeightM,
+            modelName = source.modelName,
+            timeNs = source.timeNs,
+            normX = source.normX,
+            normY = source.normY,
+            confidence = source.confidence
+        )
 
     // Spec §9 Test 5: KC2V little-endian binary wire round-trip with zero JSON step.
     @Test
