@@ -32,6 +32,21 @@ The Android application id is `com.kineticcap.mocap`. Type it exactly when Fireb
 5. Turn **Enable** on. Leave email link (passwordless) off.
 6. Click **Save**.
 
+## 3b. Turn on Google sign-in
+
+The app already shows **Sign in with Google** on Settings. Nothing else in the app has to be written. The Google account becomes a Firebase user. Sessions and settings then live under `users/{that user id}`.
+
+1. In **Authentication → Sign-in method**, open **Google**, turn it on, set a support email, and save.
+2. Open **Project settings → Your apps** and confirm the Android package is `com.kineticcap.mocap`.
+3. Add the SHA-1 and SHA-256 of every key that signs an install. The debug key on the development computer is:
+   - SHA-1: `86:88:DE:B4:15:E3:75:FB:6D:8A:DF:BA:10:0E:DE:52:BD:C0:9F:FC`
+   - SHA-256: `FC:72:87:ED:A2:AD:A6:0A:3D:C2:36:AE:E8:C5:48:CB:02:DA:E3:0A:22:F6:A8:3E:20:20:25:73:58:53:09:EC`
+4. Add the release key too, and the Play app-signing SHA-1 if you ship through Play.
+5. Download `google-services.json` again and replace `app/google-services.json`. The file must contain a Web client (`client_type` 3). That id is what the account picker uses.
+6. In Google Cloud, open **APIs & Services → OAuth consent screen** for this same project. Keep the scopes `openid`, `email`, and `profile`.
+7. In **Testing**, only listed test users can sign in. Click **Publish app** so any Google account can sign in.
+8. Do not create the Firebase user by hand. The first successful Google sign-in creates it. The same Google account on another phone gets the same user id.
+
 ## 4. Create the Cloud Firestore database
 
 1. In the left menu, open **Build**, then **Firestore Database**.

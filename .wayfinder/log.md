@@ -385,6 +385,33 @@
 
 **Next:** Do not push unless asked. Do not tag `v1.0.0-mvp`.
 
+## 2026-12-02 13:40 — Continue with Google
+
+**Agent:** Frontend
+**Type:** feat
+**Summary:** Settings has Continue with Google. The Google account becomes the Firebase user id, and that id is the cloud folder. The debug app is installed on the tablet. `google-services.json` is still absent, so the picker cannot finish until Firebase has the SHA-1.
+
+**Details:**
+- `FirebaseSyncGateway.signInWithGoogle` uses Credential Manager and `GoogleAuthProvider`. After success it runs the same Room and Firestore sync as email sign-in. Sign-out clears that Firebase user.
+- A Gmail address that already has a password account gets a plain sentence instead of a raw Firebase code. `GoogleAuthMessageTest` passed, as did the tutorial catalog and the existing guide-phrase test.
+- The tutorial settings step now says to continue with Google. `doc/FIREBASE_SETUP.md` section 3b lists the SHA-1, the Web client, and publishing the OAuth consent screen.
+- `:app:installDebug` installed `com.kineticcap.mocap` on `R5GL70YS0LX`. A completed Google sign-in was not run because `app/google-services.json` is not in the project.
+
+**Next:** The human enables Google in Firebase, adds the SHA-1, replaces `google-services.json`, and rebuilds. Then Continue with Google can be tried on the tablet.
+
+## 2026-12-02 13:50 — Sign in with Google is the account picker
+
+**Agent:** Frontend
+**Type:** feat
+**Summary:** Sign in with Google uses the standard account picker. The app side is finished. The remaining work is the Firebase and Google Cloud setup in `doc/FIREBASE_SETUP.md` section 3b.
+
+**Details:**
+- The Settings button calls `GetSignInWithGoogleOption`, then `GoogleAuthProvider`, then the same Room and Firestore sync as email sign-in.
+- No Web client id is hardcoded. It is read from `default_web_client_id` after `google-services.json` is added.
+- Until that file exists, the button explains that the SHA-1 and the json are still required. It does not start the camera.
+
+**Next:** Human steps only: enable Google, add SHA-1, download `google-services.json` into `app/`, publish the OAuth consent screen, rebuild.
+
 
 
 

@@ -19,6 +19,7 @@ import com.kineticcap.mocap.data.SessionRepository
 import com.kineticcap.mocap.data.sync.AccountSyncWorker
 import com.kineticcap.mocap.data.sync.CloudListenHandle
 import com.kineticcap.mocap.data.sync.FirebaseSyncGateway
+import com.kineticcap.mocap.data.sync.readableAuthError
 import com.kineticcap.mocap.domain.model.CalibrationProfile
 import com.kineticcap.mocap.domain.model.CaptureSession
 import com.kineticcap.mocap.domain.model.LandmarkPoint
@@ -83,6 +84,7 @@ data class MocapUiState(
     val lastExportPreviewSnippet: String? = null,
     val statusBannerMessage: String? = null,
     val syncStatusLabel: String = "Sync is not set up. Recording stays on this phone.",
+    val accountEmail: String? = null,
     val twoPhone: TwoPhoneUiState = TwoPhoneUiState(),
     val navigateToDestinationSignal: UiDestination? = null
 )
@@ -216,7 +218,8 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
                     calibration = loadedCal,
                     sessions = sessions,
                     selectedSession = sessions.firstOrNull(),
-                    syncStatusLabel = repository.syncStatusLabel()
+                    syncStatusLabel = repository.syncStatusLabel(),
+                    accountEmail = FirebaseSyncGateway(appContext).email()
                 )
             }
             AccountSyncWorker.ensure(appContext)
@@ -828,7 +831,7 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
             val result = gateway.createAccount(email.trim(), password)
             if (result.isFailure) {
                 _uiState.update {
-                    it.copy(syncStatusLabel = result.exceptionOrNull()?.message ?: "Could not create the account.")
+                    it.copy(syncStatusLabel = readableAuthError(result.exceptionOrNull() ?: IllegalStateException("Could not create the account.")))
                 }
                 return@launch
             }
@@ -842,7 +845,22 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
             val result = gateway.signIn(email.trim(), password)
             if (result.isFailure) {
                 _uiState.update {
-                    it.copy(syncStatusLabel = result.exceptionOrNull()?.message ?: "Could not sign in.")
+                    it.copy(syncStatusLabel = readableAuthError(result.exceptionOrNull() ?: IllegalStateException("Could not sign in.")))
+                }
+                return@launch
+            }
+            syncSignedInAccount(gateway)
+        }
+    }
+
+    fun signInWithGoogle(activityContext: android.content.Context) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(syncStatusLabel = "Opening Google accounts.") }
+            val gateway = FirebaseSyncGateway(appContext)
+            val result = gateway.signInWithGoogle(activityContext)
+            if (result.isFailure) {
+                _uiState.update {
+                    it.copy(syncStatusLabel = readableAuthError(result.exceptionOrNull() ?: IllegalStateException("Could not sign in.")))
                 }
                 return@launch
             }
@@ -893,13 +911,19 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
             state.copy(
                 sessions = sessions,
                 selectedSession = selected,
-                syncStatusLabel = repository.syncStatusLabel()
+                syncStatusLabel = repository.syncStatusLabel(),
+                accountEmail = FirebaseSyncGateway(appContext).email()
             )
         }
     }
 
     private suspend fun refreshSyncLabel() {
-        _uiState.update { it.copy(syncStatusLabel = repository.syncStatusLabel()) }
+        _uiState.update {
+            it.copy(
+                syncStatusLabel = repository.syncStatusLabel(),
+                accountEmail = FirebaseSyncGateway(appContext).email()
+            )
+        }
     }
 
     fun deleteSession(session: CaptureSession) {

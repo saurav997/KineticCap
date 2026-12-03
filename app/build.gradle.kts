@@ -115,6 +115,9 @@ dependencies {
     implementation("com.google.firebase:firebase-auth")
     implementation("com.google.firebase:firebase-firestore")
     implementation("com.google.firebase:firebase-storage")
+    implementation("androidx.credentials:credentials:1.5.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.5.0")
+    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
 
     // On-device MediaPipe Pose Landmarker (33 metric 3D world + normalized landmarks, GPU/CPU delegate, 16 KB ELF aligned)
     implementation("com.google.mediapipe:tasks-vision:0.10.35")

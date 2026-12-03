@@ -58,6 +58,7 @@ fun SettingsScreen(
     onStartInteractiveTutorial: () -> Unit = {},
     onCreateAccount: (String, String) -> Unit = { _, _ -> },
     onSignIn: (String, String) -> Unit = { _, _ -> },
+    onSignInWithGoogle: () -> Unit = {},
     onSignOut: () -> Unit = {}
 ) {
     val c = KineticTheme.colors
@@ -147,6 +148,28 @@ fun SettingsScreen(
             )
             Text(
                 text = "Sessions and settings save to Room first and upload automatically when online. Pose frames remain private on the phone that recorded them.",
+                style = MaterialTheme.typography.bodySmall,
+                color = c.inkSecondary
+            )
+            if (!uiState.accountEmail.isNullOrBlank()) {
+                Text(
+                    text = "Signed in as ${uiState.accountEmail}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = c.inkPrimary
+                )
+            }
+            Button(
+                onClick = onSignInWithGoogle,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("btn_google_sign_in"),
+                colors = ButtonDefaults.buttonColors(containerColor = c.sagittalTeal),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Text("Sign in with Google", color = c.onAccent)
+            }
+            Text(
+                text = "Or use email and a password.",
                 style = MaterialTheme.typography.bodySmall,
                 color = c.inkSecondary
             )

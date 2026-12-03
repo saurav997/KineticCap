@@ -348,6 +348,7 @@ fun KineticCapRootApp(viewModel: MocapViewModel = viewModel()) {
                                 onStartInteractiveTutorial = { startInteractiveTour() },
                                 onCreateAccount = { email, password -> viewModel.createAccount(email, password) },
                                 onSignIn = { email, password -> viewModel.signIn(email, password) },
+                                onSignInWithGoogle = { viewModel.signInWithGoogle(context) },
                                 onSignOut = { viewModel.signOut() },
                                 modifier = Modifier.testTag(UiDestination.SETTINGS.screenTag)
                             )

@@ -3,13 +3,34 @@ package com.kineticcap.mocap.data.sync
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.NoCredentialException
+import com.google.android.gms.tasks.Task
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
-import com.google.android.gms.tasks.Task
+import com.google.firebase.auth.FirebaseAuthException
+import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
+
+internal fun readableAuthError(error: Throwable): String {
+    val code = (error as? FirebaseAuthException)?.errorCode
+    return when (code) {
+        "ERROR_ACCOUNT_EXISTS_WITH_DIFFERENT_CREDENTIAL" ->
+            "This Gmail address already has an email and password account. Sign in with that password first."
+        "ERROR_CREDENTIAL_ALREADY_IN_USE" ->
+            "This Google account is already used by another sign-in."
+        else -> error.message ?: "Could not sign in."
+    }
+}
 
 data class CloudSnapshot(
     val sessionPayloads: List<String> = emptyList(),
@@ -61,8 +82,52 @@ class FirebaseSyncGateway(private val context: Context) {
     suspend fun signIn(email: String, password: String): Result<Unit> =
         authCall { it.signInWithEmailAndPassword(email, password) }
 
+    /**
+     * Shows the Google account picker, then signs that account into Firebase Auth.
+     * Firestore continues to use the Firebase user id, so the same Google account
+     * on another phone opens the same folder.
+     */
+    suspend fun signInWithGoogle(activityContext: Context): Result<Unit> {
+        if (!configured()) {
+            return Result.failure(IllegalStateException("Google sign-in is not set up. Add google-services.json."))
+        }
+        val serverClientId = webClientId()
+            ?: return Result.failure(
+                IllegalStateException("Add the app SHA-1 in Firebase, then download google-services.json again.")
+            )
+        return try {
+            val credentialManager = CredentialManager.create(activityContext)
+            val googleOption = GetSignInWithGoogleOption.Builder(serverClientId).build()
+            val request = GetCredentialRequest.Builder()
+                .addCredentialOption(googleOption)
+                .build()
+            val result = credentialManager.getCredential(activityContext, request)
+            val credential = result.credential
+            if (credential !is CustomCredential ||
+                credential.type != GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+            ) {
+                return Result.failure(IllegalStateException("Choose a Google account to continue."))
+            }
+            val google = GoogleIdTokenCredential.createFrom(credential.data)
+            val firebaseCredential = GoogleAuthProvider.getCredential(google.idToken, null)
+            authCall { it.signInWithCredential(firebaseCredential) }
+        } catch (_: GetCredentialCancellationException) {
+            Result.failure(IllegalStateException("Google sign-in was canceled."))
+        } catch (_: NoCredentialException) {
+            Result.failure(IllegalStateException("No Google account is available on this phone."))
+        } catch (error: GetCredentialException) {
+            Result.failure(IllegalStateException(error.errorMessage?.toString() ?: "Google sign-in failed."))
+        }
+    }
+
     fun signOut() {
         authOrNull()?.signOut()
+    }
+
+    private fun webClientId(): String? {
+        val id = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+        if (id == 0) return null
+        return context.getString(id).takeIf { it.isNotBlank() }
     }
 
     fun push(uid: String, entry: OutboxEntry, onDone: (Boolean) -> Unit) {

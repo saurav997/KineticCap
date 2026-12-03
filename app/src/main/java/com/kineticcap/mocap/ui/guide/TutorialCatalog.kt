@@ -16,7 +16,7 @@ data class TutorialStep(
 )
 
 object TutorialCatalog {
-    const val revision: Int = 6
+    const val revision: Int = 7
 
     val steps: List<TutorialStep> = listOf(
         TutorialStep(
@@ -73,7 +73,7 @@ object TutorialCatalog {
         TutorialStep(
             id = "account_offline",
             title = "Sign in and keep recording offline",
-            body = "Open Settings to sign in with email or switch Daylight lab and Night studio themes. The app works offline and syncs later.",
+            body = "Open Settings to sign in with email, continue with Google, or switch Daylight lab and Night studio themes. The app works offline and syncs later.",
             actionHint = "Toggle Tutorial mode in Settings anytime to keep setup checklists visible or replay this tour.",
             opens = UiDestination.SETTINGS
         )
