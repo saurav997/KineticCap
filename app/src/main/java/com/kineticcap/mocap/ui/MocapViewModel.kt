@@ -67,6 +67,7 @@ import com.kineticcap.mocap.domain.model.PerformanceTelemetry
 import com.kineticcap.mocap.domain.model.PipelineSettings
 import com.kineticcap.mocap.domain.model.PoseFrame
 import com.kineticcap.mocap.domain.model.PoseModelChoice
+import com.kineticcap.mocap.domain.model.PoseSource
 import com.kineticcap.mocap.domain.model.Reconstruction
 import com.kineticcap.mocap.domain.model.SimulatedMovementPreset
 import com.kineticcap.mocap.domain.model.ThemePreference
@@ -365,7 +366,7 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
         var recElapsed = 0L
         var recCount = 0
         var recording = _uiState.value.isRecording
-        if (recording && frame.landmarks.size >= 33) {
+        if (recording && frame.source != PoseSource.TWIN && frame.landmarks.size >= 33) {
             synchronized(recordedBuffer) {
                 recordedBuffer.add(frame)
                 recCount = recordedBuffer.size
@@ -591,6 +592,12 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
         val tp = _uiState.value.twoPhone
         if (_uiState.value.isRecording) {
             finishAndSaveRecording(triggeredRemotely = false)
+            return
+        }
+        if (_uiState.value.settings.modelChoice == PoseModelChoice.BIOMECH_SIMULATOR) {
+            _uiState.update {
+                it.copy(statusBannerMessage = "The reference twin is a preview. Choose a camera model to record.")
+            }
             return
         }
 

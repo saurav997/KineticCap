@@ -12,6 +12,7 @@ import com.kineticcap.mocap.domain.model.PerformanceTelemetry
 import com.kineticcap.mocap.domain.model.PipelineSettings
 import com.kineticcap.mocap.domain.model.PoseFrame
 import com.kineticcap.mocap.domain.model.PoseModelChoice
+import com.kineticcap.mocap.domain.model.PoseSource
 import com.kineticcap.mocap.domain.model.SimulatedMovementPreset
 import com.kineticcap.mocap.domain.model.Vec3
 import java.util.concurrent.atomic.AtomicInteger
@@ -205,7 +206,8 @@ class PosePipelineCoordinator(private val context: Context) {
                 openCapMarkers43 = emptyList(),
                 jointAngles = JointAngles(),
                 meanConfidence = 0f,
-                inferenceLatencyMs = rawDetection.inferenceLatencyMs
+                inferenceLatencyMs = rawDetection.inferenceLatencyMs,
+                source = poseSource(settingsSnap)
             )
             val telemetry = PerformanceTelemetry(
                 currentFps = fps,
@@ -262,7 +264,8 @@ class PosePipelineCoordinator(private val context: Context) {
             openCapMarkers43 = markers43,
             jointAngles = angles,
             meanConfidence = meanConf,
-            inferenceLatencyMs = rawDetection.inferenceLatencyMs
+            inferenceLatencyMs = rawDetection.inferenceLatencyMs,
+            source = poseSource(settingsSnap)
         )
 
         val telemetry = PerformanceTelemetry(
@@ -282,6 +285,9 @@ class PosePipelineCoordinator(private val context: Context) {
 
         return poseFrame to telemetry
     }
+
+    private fun poseSource(settings: PipelineSettings): PoseSource =
+        if (settings.modelChoice == PoseModelChoice.BIOMECH_SIMULATOR) PoseSource.TWIN else PoseSource.LIVE
 
     private fun computeRollingFps(nowMs: Long): Float {
         synchronized(frameTimestampsMs) {
