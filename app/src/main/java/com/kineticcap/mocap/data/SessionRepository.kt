@@ -126,6 +126,10 @@ class SessionRepository(
     }
 
     suspend fun loadAllSessions(): List<CaptureSession> = withContext(Dispatchers.IO) {
+        val trash = File(sessionsDir, "deleted")
+        if (trash.isDirectory) {
+            expiredTrash(trash.listFiles()?.toList().orEmpty(), System.currentTimeMillis()).forEach { it.delete() }
+        }
         val existing = sessionsDir.listFiles { f -> f.extension == "json" }
             ?.mapNotNull { file ->
                 runCatching { json.decodeFromString<CaptureSession>(file.readText()) }.getOrNull()
@@ -210,7 +214,10 @@ class SessionRepository(
         for (record in applied.sessions) {
             val file = File(sessionsDir, "${record.id}.json")
             if (record.deleted) {
-                file.delete()
+                if (file.exists()) {
+                    file.copyTo(trashFile(sessionsDir, record.id, record.updatedAtEpochMs), overwrite = true)
+                    file.delete()
+                }
                 continue
             }
             val existing = if (file.exists()) {

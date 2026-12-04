@@ -134,3 +134,4 @@ These are not finished and are not shipped:
 - 2026-12-03 — Record also warns for shoulders, knees, distance, a blocked leg, phone tilt, aim, and a stalled frame. Ready appears when those are clear, and a single-phone take keeps one second from before Record.
 - 2026-12-03 — Capture warnings share one tally and one chip style. `docs/research/STATUS.md` lists what is done and what stays out because of battery, a missing lab, or cloud cost.
 - 2026-12-04 — Local-only and demo sessions stay on the phone, and one account cannot send another's sync queue. The reference twin cannot be saved as a trial. The essential-matrix third axis is a real cross product.
+- 2026-12-04 — A delete from another phone keeps the frames on this phone for 30 days. Auto Backup does not copy sessions or the account database.

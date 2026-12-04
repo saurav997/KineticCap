@@ -47,6 +47,8 @@ From `opencap-parity/README.md` section 4.4:
 - Each outbox row records the signed-in account. Draining account B does not send account A's rows.
 - A repeated save of the same session replaces that session's outbox row instead of adding another one.
 
-Still open from that list: trash instead of a hard delete, compare-and-delete after send, rev rules, incremental cloud reads, and removing the destructive database fallback.
+A remote delete moves the session file into `sessions/deleted` for 30 days instead of erasing the only copy. Auto Backup and device transfer exclude `sessions` and `kinetic_account.db`.
+
+Still open from that list: compare-and-delete after send, rev rules, incremental cloud reads, and removing the destructive database fallback.
 
 Also done from Wave 0 in the plan: the essential-matrix third axis is the cross product of the first two, and a Reference Twin frame is marked `TWIN` and cannot be saved as a trial.

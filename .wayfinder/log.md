@@ -664,6 +664,19 @@
 
 **Next:** Install on the tablet once USB debugging is visible.
 
+## 2026-12-04 — Remote delete keeps the frames
+
+**Agent:** Backend
+**Type:** fix
+**Summary:** A session deleted from another phone is moved to a 30-day local trash, and backup no longer copies sessions or the account database.
+
+**Details:**
+- `applyCloudPayloads` copies the JSON into `sessions/deleted` before removing it from the list.
+- `loadAllSessions` drops trash older than 30 days.
+- `data_extraction_rules.xml` and `backup_rules_legacy.xml` exclude `sessions` and `kinetic_account.db`.
+
+**Next:** Confirm on the tablet that Record still opens. Do not push unless asked.
+
 
 
 

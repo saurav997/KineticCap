@@ -257,6 +257,9 @@ class AccountSyncTest {
             null
         )
         assertFalse(File(context.filesDir, "sessions/phone-b.json").exists())
+        val trashed = File(context.filesDir, "sessions/deleted").listFiles()?.firstOrNull { it.name.startsWith("phone-b.") }
+        assertNotNull(trashed)
+        assertTrue(trashed!!.readText().contains("Squat from the other phone"))
         db.close()
     }
 
