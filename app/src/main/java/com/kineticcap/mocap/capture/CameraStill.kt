@@ -68,18 +68,61 @@ fun cameraStill(peakWindowDeg: Float, gravityDriftDeg: Float, hasGyro: Boolean):
 fun camerasMovedForSolve(gravityDriftDeg: Float, still: CameraStill): Boolean =
     gravityDriftDeg > GRAVITY_MOVE_DEG || still.reasons.contains("Camera moved")
 
-/** One-second gyroscope window. The Record screen draws [cameraStill] from these degrees. */
+/**
+ * One-second gyroscope window. The Record screen draws [cameraStill] from these degrees.
+ *
+ * Same result as [rotationWindowDeg] over the retained samples, kept as a running sum so each
+ * sample costs O(1) and allocates nothing (the gyroscope reports 50 times a second).
+ */
 class RotationWindow(private val windowNs: Long = WINDOW_NS) {
-    private val samples = ArrayDeque<GyroSample>()
+    private var times = LongArray(128)
+    private var contributions = DoubleArray(128)
+    private var head = 0
+    private var size = 0
+    private var radians = 0.0
 
     fun clear() {
-        samples.clear()
+        head = 0
+        size = 0
+        radians = 0.0
     }
 
     fun add(tNs: Long, x: Float, y: Float, z: Float): Float {
-        samples.addLast(GyroSample(tNs, x, y, z))
+        val contribution = if (size == 0) {
+            0.0
+        } else {
+            val dt = (tNs - times[slot(size - 1)]).coerceAtLeast(0L) / 1_000_000_000.0
+            sqrt((x * x + y * y + z * z).toDouble()) * dt
+        }
+        if (size == times.size) grow()
+        val at = slot(size)
+        times[at] = tNs
+        contributions[at] = contribution
+        size += 1
+        radians += contribution
+        // The first retained sample contributes nothing, so evicting it removes the next one's share.
         val cutoff = tNs - windowNs
-        while (samples.size > 2 && samples.first().tNs < cutoff) samples.removeFirst()
-        return rotationWindowDeg(samples, tNs, windowNs)
+        while (size > 2 && times[head] < cutoff) {
+            head = (head + 1) % times.size
+            size -= 1
+            radians -= contributions[head]
+            contributions[head] = 0.0
+        }
+        if (size < 2) radians = 0.0
+        return Math.toDegrees(radians.coerceAtLeast(0.0)).toFloat()
+    }
+
+    private fun slot(offset: Int) = (head + offset) % times.size
+
+    private fun grow() {
+        val newTimes = LongArray(times.size * 2)
+        val newContributions = DoubleArray(times.size * 2)
+        for (i in 0 until size) {
+            newTimes[i] = times[slot(i)]
+            newContributions[i] = contributions[slot(i)]
+        }
+        times = newTimes
+        contributions = newContributions
+        head = 0
     }
 }

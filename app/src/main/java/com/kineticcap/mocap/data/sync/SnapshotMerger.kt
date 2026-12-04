@@ -1,5 +1,6 @@
 package com.kineticcap.mocap.data.sync
 
+import com.kineticcap.mocap.data.AppJson
 import kotlinx.serialization.json.Json
 
 /**
@@ -7,7 +8,7 @@ import kotlinx.serialization.json.Json
  * Tests call this. They do not decode the payload themselves and then write the database.
  */
 class SnapshotMerger(
-    private val json: Json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val json: Json = AppJson.wire
 ) {
     suspend fun apply(
         drainer: OutboxDrainer,

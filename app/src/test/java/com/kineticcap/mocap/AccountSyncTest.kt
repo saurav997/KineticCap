@@ -130,7 +130,7 @@ class AccountSyncTest {
             summaryMetrics = SessionSummaryMetrics()
         )
         repo.saveSession(guest, enqueueCloudSync = false)
-        repo.loadAllSessions()
+        repo.listSessions()
         assertNull(store.session("guest-stays-local"))
         db.close()
     }
@@ -230,8 +230,9 @@ class AccountSyncTest {
         val row = store.session("phone-b")
         assertEquals("Squat from the other phone", row?.title)
         assertEquals(91.5, (row?.peakKneeFlexionRight ?: -1f).toDouble(), 0.01)
-        val file = File(context.filesDir, "sessions/phone-b.json")
-        assertTrue(file.readText().contains("Squat from the other phone"))
+        // Metadata from another phone lands in the session header the list reads; no frames file is written.
+        assertTrue(repo.listSessions().any { it.id == "phone-b" && it.title == "Squat from the other phone" })
+        assertFalse(File(context.filesDir, "sessions/phone-b.json").exists())
         val settings = syncJson.decodeFromString<PipelineSettings>(
             File(context.filesDir, "config/pipeline_settings.json").readText()
         )
@@ -256,10 +257,10 @@ class AccountSyncTest {
             listOf(syncJson.encodeToString(record.copy(deleted = true, updatedAtEpochMs = 9_000L))),
             null
         )
-        assertFalse(File(context.filesDir, "sessions/phone-b.json").exists())
         val trashed = File(context.filesDir, "sessions/deleted").listFiles()?.firstOrNull { it.name.startsWith("phone-b.") }
         assertNotNull(trashed)
         assertTrue(trashed!!.readText().contains("Squat from the other phone"))
+        assertFalse(repo.listSessions().any { it.id == "phone-b" })
         db.close()
     }
 
@@ -286,11 +287,11 @@ class AccountSyncTest {
         )
         File(dir, "legacy-file.json").writeText(syncJson.encodeToString(session))
         val repo = SessionRepository(context, store)
-        val loaded = repo.loadAllSessions()
+        val loaded = repo.listSessions()
         assertTrue(loaded.any { it.id == "legacy-file" && it.title == "Legacy squat" })
         assertEquals("Legacy squat", store.session("legacy-file")?.title)
         val before = store.pending(Long.MAX_VALUE).size
-        repo.loadAllSessions()
+        repo.listSessions()
         assertEquals(before, store.pending(Long.MAX_VALUE).size)
         db.close()
     }

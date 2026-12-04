@@ -1,6 +1,7 @@
 package com.kineticcap.mocap.ml
 
 import android.content.Context
+import android.graphics.Bitmap
 import com.kineticcap.mocap.domain.model.HardwareDelegate
 import com.kineticcap.mocap.domain.model.LandmarkPoint
 import com.kineticcap.mocap.domain.model.PoseModelChoice
@@ -31,12 +32,11 @@ interface PoseEstimatorEngine {
         delegate: HardwareDelegate
     ): Boolean
 
-    fun estimateFromRgba(
-        rgbaBuffer: IntArray,
-        width: Int,
-        height: Int,
-        timestampMs: Long
-    ): RawPoseDetection?
+    /**
+     * Runs the model on one upright camera frame. The bitmap is owned by the caller and reused for
+     * the next frame, so an engine must not keep it.
+     */
+    fun estimate(frame: Bitmap, timestampMs: Long): RawPoseDetection?
 
     fun close()
 }

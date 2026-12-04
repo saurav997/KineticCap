@@ -23,14 +23,12 @@ class AccountSyncWorker(
     override suspend fun doWork(): Result {
         if (SyncBackoff.runsCameraOrPose) return Result.failure()
         val gateway = FirebaseSyncGateway(applicationContext)
-        val uid = gateway.uid()
-        if (!gateway.configured() || uid == null) return Result.success()
+        if (!gateway.configured() || gateway.uid() == null) return Result.success()
         val repository = SessionRepository(applicationContext)
-        if (gateway.online()) {
-            val snap = gateway.pull(uid)
-            repository.applyCloudPayloads(uid, snap.sessionPayloads, snap.settingsPayload)
-        }
+        // Incremental: only documents changed since this account's last pull.
+        repository.pullCloud()
         val report = repository.drainCloud(gateway.online())
+        // Dead letters are not counted in `waiting`, so a poison row cannot keep the worker retrying.
         return if (report.waiting > 0) Result.retry() else Result.success()
     }
 

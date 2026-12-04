@@ -33,16 +33,15 @@ import com.kineticcap.mocap.data.sync.syncPhase
 import com.kineticcap.mocap.data.sync.syncStatusLabel
 import com.kineticcap.mocap.export.TrcExporter
 import com.kineticcap.mocap.ml.BiomechanicalReferenceSimulator
+import com.kineticcap.mocap.data.sync.DrainReport
+import com.kineticcap.mocap.data.sync.SyncRunner
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlin.coroutines.resume
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.encodeToStream
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -73,234 +72,217 @@ data class OfflineBackendResult(
 )
 
 class SessionRepository(
-    private val context: Context,
+    context: Context,
     accounts: AccountStore? = null
 ) {
-
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-        prettyPrint = false
-    }
+    private val context: Context = context.applicationContext
+    private val json = AppJson.storage
 
     private val accountStore: AccountStore by lazy {
-        accounts ?: RoomAccountStore(KineticDatabase.get(context).accountDao())
+        accounts ?: RoomAccountStore(KineticDatabase.get(this.context).accountDao())
     }
 
-    private val drainer: OutboxDrainer by lazy {
-        OutboxDrainer(accountStore)
-    }
+    private val drainer: OutboxDrainer by lazy { OutboxDrainer(accountStore) }
 
-    private val sessionsDir: File get() = File(context.filesDir, "sessions").apply { mkdirs() }
+    private val store = SessionStore(File(this.context.filesDir, "sessions"))
     private val exportsDir: File get() = File(context.filesDir, "exports").apply { mkdirs() }
     private val configDir: File get() = File(context.filesDir, "config").apply { mkdirs() }
+    private val settingsFile: File get() = File(configDir, "pipeline_settings.json")
+    private val calibrationFile: File get() = File(configDir, "calibration_profile.json")
+    private val demoSeededMarker: File get() = File(configDir, "demo_sessions_seeded")
 
     suspend fun loadSettings(): PipelineSettings = withContext(Dispatchers.IO) {
-        val file = File(configDir, "pipeline_settings.json")
-        if (!file.exists()) return@withContext PipelineSettings()
-        runCatching { json.decodeFromString<PipelineSettings>(file.readText()) }
-            .getOrDefault(PipelineSettings())
+        readConfig(settingsFile) ?: PipelineSettings()
     }
 
     suspend fun saveSettings(settings: PipelineSettings) = withContext(Dispatchers.IO) {
-        val file = File(configDir, "pipeline_settings.json")
-        file.writeText(json.encodeToString(settings))
-        runCatching {
-            drainer.rememberSettings(
-                SettingsSyncRecord(file.readText(), System.currentTimeMillis())
-            )
-            drainIfSignedInAndOnline()
-        }
+        val text = json.encodeToString(settings)
+        writeTextAtomically(settingsFile, text)
+        runCatching { drainer.rememberSettings(SettingsSyncRecord(text, System.currentTimeMillis())) }
+        requestCloudDrain()
     }
 
     suspend fun loadCalibration(): CalibrationProfile = withContext(Dispatchers.IO) {
-        val file = File(configDir, "calibration_profile.json")
-        if (!file.exists()) return@withContext CalibrationProfile()
-        runCatching { json.decodeFromString<CalibrationProfile>(file.readText()) }
-            .getOrDefault(CalibrationProfile())
+        readConfig(calibrationFile) ?: CalibrationProfile()
     }
 
     suspend fun saveCalibration(calibration: CalibrationProfile) = withContext(Dispatchers.IO) {
-        val file = File(configDir, "calibration_profile.json")
-        file.writeText(json.encodeToString(calibration))
+        writeTextAtomically(calibrationFile, json.encodeToString(calibration))
     }
 
-    suspend fun loadAllSessions(): List<CaptureSession> = withContext(Dispatchers.IO) {
-        val trash = File(sessionsDir, "deleted")
-        if (trash.isDirectory) {
-            expiredTrash(trash.listFiles()?.toList().orEmpty(), System.currentTimeMillis()).forEach { it.delete() }
-        }
-        val existing = sessionsDir.listFiles { f -> f.extension == "json" }
-            ?.mapNotNull { file ->
-                runCatching { json.decodeFromString<CaptureSession>(file.readText()) }.getOrNull()
-            }
-            ?.sortedByDescending { it.createdAtEpochMs }
-            .orEmpty()
+    private inline fun <reified T> readConfig(file: File): T? {
+        if (!file.isFile) return null
+        return runCatching { json.decodeFromString<T>(file.readText()) }.getOrNull()
+    }
 
-        if (existing.isNotEmpty()) {
-            existing.forEach { session ->
-                runCatching {
-                    if (session.syncPolicy == SyncPolicy.CLOUD && accountStore.session(session.id) == null) {
-                        drainer.rememberSession(session.toSyncRecord(session.createdAtEpochMs))
-                    }
+    /**
+     * Session headers (no pose frames), newest first. Use [loadSession] for the frames of one session.
+     * Demo sessions are seeded once per install, so deleting them does not bring them back.
+     */
+    suspend fun listSessions(): List<CaptureSession> = withContext(Dispatchers.IO) {
+        store.purgeExpiredTrash(System.currentTimeMillis())
+        val migrated = ArrayList<CaptureSession>()
+        val headers = store.locked { store.listHeaders { migrated += it } }
+        // A take saved before headers existed is queued once, if it was meant for the cloud.
+        for (legacy in migrated) {
+            if (legacy.syncPolicy != SyncPolicy.CLOUD) continue
+            runCatching {
+                if (accountStore.session(legacy.id) == null) {
+                    drainer.rememberSession(legacy.toSyncRecord(legacy.createdAtEpochMs))
                 }
             }
-            return@withContext existing
         }
-
-        // Seed 2 clinically realistic reference trials on first launch for immediate inspection & export
+        if (headers.isNotEmpty() || demoSeededMarker.exists()) {
+            if (!demoSeededMarker.exists()) writeTextAtomically(demoSeededMarker, "1")
+            return@withContext headers
+        }
         val seeded = listOf(
-            createSeededReferenceSession(
-                title = "Baseline Deep Squat (2 Reps)",
-                activityTag = "Deep Squat",
-                preset = SimulatedMovementPreset.DEEP_SQUAT,
-                durationSec = 4.6f
-            ),
-            createSeededReferenceSession(
-                title = "Sagittal Walking Gait",
-                activityTag = "Walking Gait",
-                preset = SimulatedMovementPreset.WALKING_GAIT,
-                durationSec = 3.5f
-            )
-        )
-        seeded.forEach { saveSession(it.copy(syncPolicy = SyncPolicy.DEMO), enqueueCloudSync = false) }
-        seeded
+            createSeededReferenceSession("Baseline Deep Squat (2 Reps)", "Deep Squat", SimulatedMovementPreset.DEEP_SQUAT, 4.6f),
+            createSeededReferenceSession("Sagittal Walking Gait", "Walking Gait", SimulatedMovementPreset.WALKING_GAIT, 3.5f)
+        ).map { it.copy(syncPolicy = SyncPolicy.DEMO) }
+        store.locked { seeded.forEach(store::writeSession) }
+        writeTextAtomically(demoSeededMarker, "1")
+        seeded.map { it.copy(frames = emptyList()) }
     }
 
-    suspend fun saveSession(session: CaptureSession, enqueueCloudSync: Boolean = true) = withContext(Dispatchers.IO) {
+    /** One session with its pose frames, or its header alone if the frames live on another phone. */
+    suspend fun loadSession(id: String): CaptureSession? = withContext(Dispatchers.IO) {
+        store.locked { store.readSession(id) }
+    }
+
+    /**
+     * Saves a take. The policy is fixed here, once: [enqueueCloudSync] false keeps it on this phone for good.
+     * Upload is queued and sent in the background; this never waits on the network.
+     */
+    suspend fun saveSession(session: CaptureSession, enqueueCloudSync: Boolean = true): CaptureSession = withContext(Dispatchers.IO) {
         val stored = when (session.syncPolicy) {
             SyncPolicy.DEMO -> session
             else -> session.copy(syncPolicy = if (enqueueCloudSync) SyncPolicy.CLOUD else SyncPolicy.LOCAL_ONLY)
         }
-        val file = File(sessionsDir, "${stored.id}.json")
-        file.writeText(json.encodeToString(stored))
+        store.locked { store.writeSession(stored) }
         if (stored.syncPolicy == SyncPolicy.CLOUD) {
-            runCatching {
-                drainer.rememberSession(session.toSyncRecord(System.currentTimeMillis()))
-                drainIfSignedInAndOnline()
-            }
+            runCatching { drainer.rememberSession(stored.toSyncRecord(System.currentTimeMillis())) }
+            requestCloudDrain()
         }
+        stored
     }
 
     suspend fun deleteSession(sessionId: String) = withContext(Dispatchers.IO) {
-        File(sessionsDir, "$sessionId.json").delete()
+        store.locked { store.delete(sessionId) }
         runCatching {
-            val existing = drainerLetSession(sessionId)
-            if (existing != null) {
-                drainer.rememberSession(existing.copy(deleted = true, updatedAtEpochMs = System.currentTimeMillis()))
-                drainIfSignedInAndOnline()
-            }
-        }
-    }
-
-    private suspend fun drainIfSignedInAndOnline() {
-        val gateway = FirebaseSyncGateway(context)
-        if (gateway.configured() && gateway.uid() != null && gateway.online()) {
-            drainCloud(online = true)
+            val existing = accountStore.session(sessionId) ?: return@runCatching
+            drainer.rememberSession(existing.copy(deleted = true, updatedAtEpochMs = System.currentTimeMillis()))
+            requestCloudDrain()
         }
     }
 
     /**
-     * Payload strings from the signed-in user's Firestore folder.
-     * Newer rows land in Room. The session list reads the JSON file, so a stub is written
-     * without replacing pose frames that already live on this phone.
+     * Applies payloads from the signed-in user's Firestore folder. Strictly newer rows update Room and the
+     * session header; the frames file is never rewritten. A remote delete moves the session to the 30-day trash.
+     * Returns whether anything visible changed.
      */
     suspend fun applyCloudPayloads(
         ownerUid: String,
         sessionPayloads: List<String>,
         settingsPayload: String?
-    ) = withContext(Dispatchers.IO) {
-        val applied = SnapshotMerger(json).apply(drainer, ownerUid, sessionPayloads, settingsPayload)
-        for (record in applied.sessions) {
-            val file = File(sessionsDir, "${record.id}.json")
-            if (record.deleted) {
-                if (file.exists()) {
-                    file.copyTo(trashFile(sessionsDir, record.id, record.updatedAtEpochMs), overwrite = true)
-                    file.delete()
+    ): Boolean = withContext(Dispatchers.IO) {
+        store.locked {
+            val applied = SnapshotMerger().apply(drainer, ownerUid, sessionPayloads, settingsPayload)
+            for (record in applied.sessions) {
+                if (record.deleted) {
+                    store.moveToTrash(record.id, record.updatedAtEpochMs)
+                } else {
+                    store.writeHeader(mergeRemoteHeader(store.readHeader(record.id), record))
                 }
-                continue
             }
-            val existing = if (file.exists()) {
-                runCatching { json.decodeFromString<CaptureSession>(file.readText()) }.getOrNull()
-            } else {
-                null
+            val settings = applied.settings?.let {
+                runCatching { json.decodeFromString<PipelineSettings>(it.settingsJson) }.getOrNull()
             }
-            val reconEnum = runCatching { Reconstruction.valueOf(record.reconstruction) }
-                .getOrDefault(Reconstruction.Monocular)
-            val base = existing ?: CaptureSession(
-                id = record.id,
-                title = record.title,
-                activityTag = record.activityTag,
-                createdAtEpochMs = record.createdAtEpochMs,
-                durationMs = record.durationMs,
-                fps = record.fps,
-                frameCount = record.frameCount,
-                modelName = record.modelName,
-                calibration = CalibrationProfile(),
-                summaryMetrics = SessionSummaryMetrics(
-                    peakKneeFlexionRight = record.peakKneeFlexionRight,
-                    peakKneeFlexionLeft = record.peakKneeFlexionLeft
-                ),
-                reconstruction = reconEnum,
-                trialId = record.trialId
-            )
-            val updated = base.copy(
-                title = record.title,
-                activityTag = record.activityTag,
-                createdAtEpochMs = record.createdAtEpochMs,
-                durationMs = record.durationMs,
-                fps = record.fps,
-                frameCount = if (base.frames.isEmpty()) record.frameCount else base.frameCount,
-                modelName = record.modelName,
-                summaryMetrics = base.summaryMetrics.copy(
-                    peakKneeFlexionRight = record.peakKneeFlexionRight,
-                    peakKneeFlexionLeft = record.peakKneeFlexionLeft
-                ),
-                reconstruction = reconEnum,
-                trialId = record.trialId ?: base.trialId
-            )
-            file.writeText(json.encodeToString(updated))
+            if (settings != null) writeTextAtomically(settingsFile, json.encodeToString(settings))
+            applied.sessions.isNotEmpty() || settings != null
         }
-        val settingsRecord = applied.settings ?: return@withContext
-        val parsed = runCatching {
-            json.decodeFromString<PipelineSettings>(settingsRecord.settingsJson)
-        }.getOrNull() ?: return@withContext
-        File(configDir, "pipeline_settings.json").writeText(json.encodeToString(parsed))
     }
 
-    suspend fun drainCloud(online: Boolean) = withContext(Dispatchers.IO) {
-        cloudSyncing = true
-        try {
+    private fun mergeRemoteHeader(existing: CaptureSession?, record: SessionSyncRecord): CaptureSession {
+        val reconstruction = runCatching { Reconstruction.valueOf(record.reconstruction) }.getOrDefault(Reconstruction.Monocular)
+        val base = existing ?: CaptureSession(
+            id = record.id,
+            title = record.title,
+            activityTag = record.activityTag,
+            createdAtEpochMs = record.createdAtEpochMs,
+            durationMs = record.durationMs,
+            fps = record.fps,
+            frameCount = record.frameCount,
+            modelName = record.modelName,
+            calibration = CalibrationProfile(),
+            summaryMetrics = SessionSummaryMetrics()
+        )
+        return base.copy(
+            title = record.title,
+            activityTag = record.activityTag,
+            createdAtEpochMs = record.createdAtEpochMs,
+            durationMs = record.durationMs,
+            fps = record.fps,
+            frameCount = if (existing == null) record.frameCount else base.frameCount,
+            modelName = record.modelName,
+            summaryMetrics = base.summaryMetrics.copy(
+                peakKneeFlexionRight = record.peakKneeFlexionRight,
+                peakKneeFlexionLeft = record.peakKneeFlexionLeft
+            ),
+            reconstruction = reconstruction,
+            trialId = record.trialId ?: base.trialId,
+            qcStatus = record.qcStatus,
+            qcReasons = record.qcReasons,
+            syncPolicy = SyncPolicy.CLOUD
+        )
+    }
+
+    /**
+     * Pulls what changed in the cloud since the last pull and applies it. The cursor is per account,
+     * so switching accounts starts from the beginning.
+     */
+    suspend fun pullCloud(): Boolean = withContext(Dispatchers.IO) {
+        val gateway = FirebaseSyncGateway(context)
+        val uid = gateway.uid() ?: return@withContext false
+        if (!gateway.online()) return@withContext false
+        val cursorFile = File(configDir, "sync_cursor_$uid")
+        val since = runCatching { cursorFile.readText().trim().toLong() }.getOrDefault(0L)
+        val snap = gateway.pull(uid, since)
+        val changed = applyCloudPayloads(uid, snap.sessionPayloads, snap.settingsPayload)
+        if (snap.newestUpdatedAtEpochMs > since) writeTextAtomically(cursorFile, snap.newestUpdatedAtEpochMs.toString())
+        changed
+    }
+
+    /** Sends queued rows now, one drain at a time for the whole process. */
+    suspend fun drainCloud(online: Boolean): DrainReport = SyncRunner.exclusive {
+        val gateway = FirebaseSyncGateway(context)
+        val uid = gateway.uid()
+        val canSend = online && uid != null
+        drainer.drain(System.currentTimeMillis(), canSend) { entry -> gateway.push(uid!!, entry) }
+    }
+
+    /** Queues a background drain if signed in and online. Returns immediately. */
+    fun requestCloudDrain() {
+        SyncRunner.request {
             val gateway = FirebaseSyncGateway(context)
-            val uid = gateway.uid()
-            val canSend = online && gateway.configured() && uid != null
-            drainer.drain(System.currentTimeMillis(), canSend) { entry ->
-                suspendCancellableCoroutine { cont ->
-                    gateway.push(uid!!, entry) { ok ->
-                        if (cont.isActive) cont.resume(ok)
-                    }
-                }
+            if (gateway.configured() && gateway.uid() != null && gateway.online()) {
+                val uid = gateway.uid()
+                drainer.drain(System.currentTimeMillis(), online = true) { entry -> gateway.push(uid!!, entry) }
             }
-        } finally {
-            cloudSyncing = false
         }
     }
 
     suspend fun syncStatusLabel(): String = withContext(Dispatchers.IO) {
         val gateway = FirebaseSyncGateway(context)
-        val pending = runCatching { accountStore.pending(Long.MAX_VALUE).size }.getOrDefault(0)
+        val pending = runCatching { accountStore.pendingCount(OutboxDrainer.MAX_ATTEMPTS) }.getOrDefault(0)
         syncStatusLabel(
             syncPhase(
                 configured = gateway.configured(),
                 signedIn = gateway.uid() != null,
                 pending = pending,
-                syncing = cloudSyncing
+                syncing = SyncRunner.syncing.value
             )
         )
-    }
-
-    private suspend fun drainerLetSession(sessionId: String): SessionSyncRecord? {
-        return accountStore.session(sessionId)
     }
 
     suspend fun exportSessionToFile(
@@ -318,11 +300,11 @@ class SessionRepository(
         )
         if (format == ExportFormat.GLB) {
             val bytes = GlbArmatureExporter.export(session, config)
-            outFile.outputStream().buffered(65536).use { it.write(bytes) }
+            writeAtomically(outFile) { it.write(bytes) }
             return@withContext outFile
         }
         if (format == ExportFormat.RIG_JSON) {
-            outFile.writeText(RigJsonExporter.export(session, config))
+            writeTextAtomically(outFile, RigJsonExporter.export(session, config))
             return@withContext outFile
         }
 
@@ -350,10 +332,10 @@ class SessionRepository(
                 applyButterworthFilter = true,
                 cutoffHz = butterworthCutoffHz
             )
-            ExportFormat.JSON -> JsonSessionExporter.export(session, pretty = true)
+            ExportFormat.JSON -> JsonSessionExporter.export(session)
         }
 
-        outFile.writeText(content)
+        writeTextAtomically(outFile, content)
         outFile
     }
 
@@ -362,6 +344,7 @@ class SessionRepository(
      * biomechanics server (`POST /api/v1/process-monocular`) and saves the returned OpenSim `.trc`
      * and `.mot` files locally.
      */
+    @OptIn(ExperimentalSerializationApi::class)
     suspend fun processSessionViaOfflineBackend(
         session: CaptureSession,
         serverBaseUrl: String,
@@ -372,24 +355,23 @@ class SessionRepository(
             "Backend endpoint must start with http:// or https://"
         }
 
-        val sessionJsonElement = json.parseToJsonElement(json.encodeToString(session))
-        val requestBody = buildJsonObject {
-            put("cutoffHz", butterworthCutoffHz)
-            put("session", sessionJsonElement)
-        }.toString()
-
         val endpoint = URL("$cleanBase/api/v1/process-monocular")
         val conn = (endpoint.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 6_000
             readTimeout = 15_000
             doOutput = true
+            setChunkedStreamingMode(64 * 1024)
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
         }
 
         val responseText = try {
-            conn.outputStream.use { out ->
-                out.write(requestBody.toByteArray(Charsets.UTF_8))
+            // Streamed: {"cutoffHz":x,"session":<session>}. Python's json reads the NaN tokens a
+            // two-phone trial can contain.
+            conn.outputStream.buffered(64 * 1024).use { out ->
+                out.write("{\"cutoffHz\":$butterworthCutoffHz,\"session\":".toByteArray(Charsets.UTF_8))
+                json.encodeToStream(session, out)
+                out.write('}'.code)
             }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
@@ -410,13 +392,11 @@ class SessionRepository(
         val markerCount = root["markerCount"]?.jsonPrimitive?.content?.toIntOrNull() ?: 43
 
         val safeSlug = sessionSlug(session)
-        val trcFile = File(exportsDir, "${safeSlug}_server_${session.id.take(6)}.trc").apply {
-            writeText(trcContent)
+        val trcFile = File(exportsDir, "${safeSlug}_server_${session.id.take(6)}.trc").also {
+            writeTextAtomically(it, trcContent)
         }
         val motFile = motContent?.takeIf { it.isNotBlank() }?.let { mot ->
-            File(exportsDir, "${safeSlug}_server_${session.id.take(6)}.mot").apply {
-                writeText(mot)
-            }
+            File(exportsDir, "${safeSlug}_server_${session.id.take(6)}.mot").also { writeTextAtomically(it, mot) }
         }
 
         val preview = trcContent.lineSequence().take(10).joinToString("\n")
@@ -447,10 +427,6 @@ class SessionRepository(
         qcReasons = qcReasons
     )
 
-    companion object {
-        @Volatile
-        var cloudSyncing: Boolean = false
-    }
 
     private fun sessionSlug(session: CaptureSession): String =
         session.title

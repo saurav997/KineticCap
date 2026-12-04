@@ -1,5 +1,10 @@
 package com.kineticcap.mocap.ui.screens
 
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import android.view.Surface
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -72,6 +77,19 @@ fun LabScreen(
 ) {
     val c = KineticTheme.colors
     val selected = selectedId?.let { LabCatalog.byId(it) }
+    // The sensor runs only while this screen is shown and started: leaving the tab (by any route,
+    // including the tour) or sending the app to the background stops it.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) onStop()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            onStop()
+        }
+    }
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -88,8 +106,8 @@ fun LabScreen(
         )
         if (selected != null) {
             val turn = labTurn(LocalView.current.display?.rotation ?: Surface.ROTATION_0)
-            val axis = labYAxis(selected.id, trace)
-            val time = labTimeScale(trace.size, selected.rateHz)
+            val axis = remember(selected.id, trace) { labYAxis(selected.id, trace) }
+            val time = remember(trace.size, selected.rateHz) { labTimeScale(trace.size, selected.rateHz) }
             val figure = labFigure(selected.id, sampleX, sampleY, sampleZ, sampleW, turn)
             InstrumentPanel(
                 title = selected.title,

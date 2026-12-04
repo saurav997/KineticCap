@@ -677,8 +677,23 @@
 
 **Next:** Confirm on the tablet that Record still opens. Do not push unless asked.
 
+## 2026-12-04 13:00 — Performance and cleanup audit applied, verified on SM_X406B
 
+**Agent:** Orchestrator
+**Type:** perf
+**Summary:** Applied the four-part optimization audit (capture path, data and sync, Compose UI, build) on branch `perf/audit-cleanup` and verified it on the tablet.
 
+**Details:**
+- Crash: a two-phone trial with a rejected point stored NaN and the session encoder threw on save. On-device files now use `AppJson.storage` (NaN allowed); exports and Firestore use strict `AppJson.wire`; the JSON export writes a missing point as 0 with confidence 0, TRC writes NaN (OpenSim reads it as missing). The hub save is guarded.
+- Background work: sensors (on a `HandlerThread`, gyro 50 Hz with an O(1) rotation window), the reference-twin ticker and the Lab sensor run only while their screen is started (`setPoseScreenVisible`, Lab `ON_STOP`). Tablet: sensor unregistration logged on leaving Record and Lab; app CPU 0.0% after HOME.
+- Twin frames: the fallback twin (camera starting, no person) was tagged LIVE and entered takes through the pre-roll; found on the tablet (18 simulated frames saved from an empty scene). Frames are LIVE only when a model measured a camera image; a take keeps the model it started with.
+- Capture path: one native copy per frame into a reused bitmap (was four copies plus a 2x decimation, and `MPImage.close()` recycled a new bitmap every frame); thermal skip before any copy; sensor timestamps; ONNX reuses one direct input tensor, disables spinning, and defaults to XNNPACK (tablet: XNNPACK 68 ms vs NNAPI 108 ms); models are memory-mapped. MediaPipe Lite GPU 47.7 ms (was 58.0), Full GPU 47.1 ms (was 53.9); ONNX knee angles unchanged (76.4/80.7 deg).
+- Storage: `SessionStore` keeps the take in `sessions/{id}.json` (written once) and a frameless header in `sessions/index/{id}.json` that the list reads; atomic writes; one process lock; undecodable files go to `sessions/corrupt/`. Demo sessions seed once per install.
+- Sync: saving only queues (`SyncRunner`, one drain per process); compare-and-delete outbox rows; dead letters after 10 attempts; strictly-newer remote apply (own echo is a no-op); incremental pulls with a per-account cursor; the listener delivers changed documents only, skips pending writes, and re-attaches on error; 20 s network timeouts; validated networks only. Room keeps version 4, exports its schema, and drops the destructive fallback.
+- UI: frame-rate state (`liveState`), Lab and playback moved out of `MocapUiState`; the overlay reads the frame in the draw phase; the root collects only the theme; settings and anthropometric saves are debounced; screen stays on while recording.
+- Build: R8 and resource shrinking on release (dex 115 MB to 6.4 MB), phone ABIs only (release APK 153.6 MB, was 338 MB universal), targetSdk 36, debug keystore moved to `.signing/` (survives `clean`), unused dependencies and the local-m2 build hacks removed, tiny ONNX test fixture tracked.
+- Tests: 75/75 JVM, 5/5 `connectedDebugAndroidTest` on `SM_X406B` (`R5GL70YS0LX`). Manual drive on the tablet: launch (1.6-1.8 s), Setup, Record (rear and front), empty-scene take refused, twin overlay, Sessions list/replay/TRC export, Lab, Settings theme and sliders, background idle. No crashes or ANRs in logcat.
+- Not covered: two-phone capture (one device attached) and Firebase sync (no `google-services.json`). `connectedDebugAndroidTest` uninstalls the app when it finishes, which removed the demo data on the tablet.
 
-
+**Next:** Run a two-phone trial with a second phone to check the hub save, and sync once `google-services.json` is added.
 

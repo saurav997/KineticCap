@@ -13,8 +13,8 @@ import com.kineticcap.mocap.domain.model.HardwareDelegate
 import com.kineticcap.mocap.domain.model.LandmarkPoint
 import com.kineticcap.mocap.domain.model.PoseModelChoice
 import java.io.File
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
+import java.io.FileInputStream
+import java.nio.channels.FileChannel
 import kotlin.math.max
 import kotlin.math.min
 
@@ -33,15 +33,13 @@ class MediaPipePoseEngine : PoseEstimatorEngine {
         private set
 
     private var poseLandmarker: PoseLandmarker? = null
-    private var reusableBitmap: Bitmap? = null
-    private var reusableScaledRgba = IntArray(320 * 320)
     private var lastVideoTimestampMs: Long = 0L
 
     companion object {
         val REGISTRY: Map<PoseModelChoice, ModelVersionManifest> = mapOf(
             PoseModelChoice.MEDIAPIPE_LITE to ModelVersionManifest(
                 modelId = "mediapipe-pose-lite",
-                version = "0.10.21",
+                version = "0.10.35",
                 expectedAssetFileName = "models/pose_landmarker_lite.task",
                 inputWidth = 256,
                 inputHeight = 256,
@@ -49,7 +47,7 @@ class MediaPipePoseEngine : PoseEstimatorEngine {
             ),
             PoseModelChoice.MEDIAPIPE_FULL to ModelVersionManifest(
                 modelId = "mediapipe-pose-full",
-                version = "0.10.21",
+                version = "0.10.35",
                 expectedAssetFileName = "models/pose_landmarker_full.task",
                 inputWidth = 256,
                 inputHeight = 256,
@@ -57,7 +55,7 @@ class MediaPipePoseEngine : PoseEstimatorEngine {
             ),
             PoseModelChoice.MEDIAPIPE_HEAVY to ModelVersionManifest(
                 modelId = "mediapipe-pose-heavy",
-                version = "0.10.21",
+                version = "0.10.35",
                 expectedAssetFileName = "models/pose_landmarker_heavy.task",
                 inputWidth = 256,
                 inputHeight = 256,
@@ -145,14 +143,11 @@ class MediaPipePoseEngine : PoseEstimatorEngine {
             val localFile = File(context.filesDir, relativePath)
             val baseBuilder = BaseOptions.builder().setDelegate(mpDelegate)
             if (localFile.exists() && localFile.length() > 1024L) {
-                val bytes = localFile.readBytes()
-                val directBuf = ByteBuffer.allocateDirect(bytes.size)
-                    .order(ByteOrder.nativeOrder())
-                    .apply {
-                        put(bytes)
-                        rewind()
-                    }
-                baseBuilder.setModelAssetBuffer(directBuf)
+                // Memory-mapped: no heap copy of the model.
+                val mapped = FileInputStream(localFile).channel.use { channel ->
+                    channel.map(FileChannel.MapMode.READ_ONLY, 0L, channel.size())
+                }
+                baseBuilder.setModelAssetBuffer(mapped)
             } else {
                 baseBuilder.setModelAssetPath(relativePath)
             }
@@ -172,51 +167,23 @@ class MediaPipePoseEngine : PoseEstimatorEngine {
         }.getOrDefault(false)
     }
 
-    override fun estimateFromRgba(
-        rgbaBuffer: IntArray,
-        width: Int,
-        height: Int,
-        timestampMs: Long
-    ): RawPoseDetection? {
+    override fun estimate(frame: Bitmap, timestampMs: Long): RawPoseDetection? {
         val landmarker = poseLandmarker ?: return null
-        if (!isReady || width <= 0 || height <= 0 || rgbaBuffer.size < width * height) return null
+        if (!isReady || frame.width <= 0 || frame.height <= 0) return null
 
         val tStartNs = SystemClock.elapsedRealtimeNanos()
-        // BlazePose detector/landmarker operates at 224x224 / 256x256 internally; pre-scaling >360px
-        // inputs by 2x cuts CPU->GPU/XNNPACK pixel transfer 4x with zero normalized coordinate loss.
-        val step = if (max(width, height) > 360) 2 else 1
-        val inferW = width / step
-        val inferH = height / step
-        val srcPixels = if (step == 1) {
-            rgbaBuffer
-        } else {
-            val needed = inferW * inferH
-            if (reusableScaledRgba.size < needed) {
-                reusableScaledRgba = IntArray(needed)
-            }
-            var dst = 0
-            for (y in 0 until inferH) {
-                val rowOff = (y * step) * width
-                for (x in 0 until inferW) {
-                    reusableScaledRgba[dst++] = rgbaBuffer[rowOff + x * step]
-                }
-            }
-            reusableScaledRgba
-        }
-        val bitmap = obtainBitmap(inferW, inferH)
-        bitmap.setPixels(srcPixels, 0, inferW, 0, 0, inferW, inferH)
+        // The full analysis frame goes in as is: the landmarker crops the person ROI itself, and a
+        // pre-decimated frame only lost ankle and wrist precision.
 
         // MediaPipe VIDEO mode requires strictly monotonically increasing timestamps
         val safeTimestampMs = max(timestampMs, lastVideoTimestampMs + 1L)
         lastVideoTimestampMs = safeTimestampMs
 
         return runCatching {
-            val mpImage = BitmapImageBuilder(bitmap).build()
-            val result = try {
-                landmarker.detectForVideo(mpImage, safeTimestampMs)
-            } finally {
-                mpImage.close()
-            }
+            // Not closed: MPImage.close() recycles the bitmap, and this bitmap belongs to the camera
+            // and is reused for every frame. The wrapper holds no native memory.
+            val mpImage = BitmapImageBuilder(frame).build()
+            val result = landmarker.detectForVideo(mpImage, safeTimestampMs)
             val latencyMs = (SystemClock.elapsedRealtimeNanos() - tStartNs) / 1_000_000f
 
             val normPoses = result.landmarks()
@@ -266,22 +233,9 @@ class MediaPipePoseEngine : PoseEstimatorEngine {
         }.getOrNull()
     }
 
-    private fun obtainBitmap(width: Int, height: Int): Bitmap {
-        val current = reusableBitmap
-        if (current != null && !current.isRecycled && current.width == width && current.height == height) {
-            return current
-        }
-        current?.recycle()
-        val created = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        reusableBitmap = created
-        return created
-    }
-
     override fun close() {
         runCatching { poseLandmarker?.close() }
         poseLandmarker = null
-        reusableBitmap?.recycle()
-        reusableBitmap = null
         lastVideoTimestampMs = 0L
         isReady = false
     }

@@ -53,6 +53,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,6 +66,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -82,6 +84,7 @@ import com.kineticcap.mocap.domain.model.ThemePreference
 import com.kineticcap.mocap.multiview.CaptureRigMode
 import com.kineticcap.mocap.multiview.TwoPhoneStage
 import com.kineticcap.mocap.multiview.TwoPhoneUiState
+import com.kineticcap.mocap.ui.LiveCaptureState
 import com.kineticcap.mocap.ui.MocapUiState
 import com.kineticcap.mocap.ui.components.PoseGoniometerCanvas
 import com.kineticcap.mocap.ui.components.rememberMocapPreview
@@ -119,6 +122,7 @@ private fun CaptureNote(text: String, tag: String, warn: Boolean) {
 @Composable
 fun CaptureStudioScreen(
     uiState: MocapUiState,
+    live: () -> LiveCaptureState,
     onRequestCameraPermission: () -> Unit,
     onBindPreviewView: (LifecycleOwner, PreviewView) -> Unit,
     onStopCamera: (PreviewView) -> Unit,
@@ -141,6 +145,13 @@ fun CaptureStudioScreen(
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
+    // A five-minute take must not hit the screen timeout: that unbinds the camera mid-take.
+    val view = LocalView.current
+    DisposableEffect(view, uiState.isRecording) {
+        view.keepScreenOn = uiState.isRecording
+        onDispose { view.keepScreenOn = false }
+    }
+
     if (isLandscape) {
         Row(
             modifier = modifier
@@ -149,6 +160,7 @@ fun CaptureStudioScreen(
         ) {
             ViewportPanel(
                 uiState = uiState,
+                live = live,
                 onRequestCameraPermission = onRequestCameraPermission,
                 onBindPreviewView = onBindPreviewView,
                 onStopCamera = onStopCamera,
@@ -164,6 +176,7 @@ fun CaptureStudioScreen(
             )
             LandscapeInstrumentSidePanel(
                 uiState = uiState,
+                live = live,
                 onSwitchCamera = onSwitchCamera,
                 onSelectModelChoice = onSelectModelChoice,
                 onToggleRecording = onToggleRecording,
@@ -185,6 +198,7 @@ fun CaptureStudioScreen(
         ) {
             TopTelemetryStrip(
                 uiState = uiState,
+                live = live,
                 onSwitchCamera = onSwitchCamera,
                 onSelectModelChoice = onSelectModelChoice,
                 onSelectRigMode = onSelectRigMode,
@@ -193,6 +207,7 @@ fun CaptureStudioScreen(
             )
             ViewportPanel(
                 uiState = uiState,
+                live = live,
                 onRequestCameraPermission = onRequestCameraPermission,
                 onBindPreviewView = onBindPreviewView,
                 onStopCamera = onStopCamera,
@@ -208,6 +223,7 @@ fun CaptureStudioScreen(
             )
             PortraitCaptureControlDock(
                 uiState = uiState,
+                live = live,
                 onToggleRecording = onToggleRecording,
                 onSelectPreset = onSelectPreset,
                 onLinearZoom = onLinearZoom
@@ -219,6 +235,7 @@ fun CaptureStudioScreen(
 @Composable
 private fun TopTelemetryStrip(
     uiState: MocapUiState,
+    live: () -> LiveCaptureState,
     onSwitchCamera: () -> Unit,
     onSelectModelChoice: (PoseModelChoice) -> Unit,
     onSelectRigMode: (CaptureRigMode) -> Unit,
@@ -246,7 +263,7 @@ private fun TopTelemetryStrip(
                     color = c.inkPrimary
                 )
                 Text(
-                    text = uiState.telemetry.activeDelegateName,
+                    text = live().telemetry.activeDelegateName,
                     style = MaterialTheme.typography.bodySmall,
                     color = c.inkSecondary
                 )
@@ -257,7 +274,7 @@ private fun TopTelemetryStrip(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TelemetryPill(
-                    value = String.format(Locale.US, "%.0f fps", uiState.telemetry.currentFps),
+                    value = String.format(Locale.US, "%.0f fps", live().telemetry.currentFps),
                     accent = c.trackingLocked
                 )
                 IconButton(
@@ -422,6 +439,7 @@ private fun TelemetryPill(value: String, accent: Color) {
 @Composable
 private fun ViewportPanel(
     uiState: MocapUiState,
+    live: () -> LiveCaptureState,
     onRequestCameraPermission: () -> Unit,
     onBindPreviewView: (LifecycleOwner, PreviewView) -> Unit,
     onStopCamera: (PreviewView) -> Unit,
@@ -467,17 +485,15 @@ private fun ViewportPanel(
         }
 
         PoseGoniometerCanvas(
-            poseFrame = uiState.liveFrame,
-            sourceWidth = uiState.liveFrameWidth,
-            sourceHeight = uiState.liveFrameHeight,
+            viewport = { live().viewport },
             showGoniometerArcs = uiState.settings.showGoniometerArcs,
             show43Markers = uiState.settings.show43DenseMarkers,
             showBackdropGrid = !useCameraFeed,
-            mirrorHorizontally = uiState.isLiveMirrored,
             modifier = Modifier.fillMaxSize()
         )
 
-        val hasTrackedPose = (uiState.liveFrame?.landmarks?.size ?: 0) >= 33
+        // derivedStateOf: the hint recomposes only when tracking is gained or lost, not every frame.
+        val hasTrackedPose by remember { derivedStateOf { (live().viewport.frame?.landmarks?.size ?: 0) >= 33 } }
         if (useCameraFeed && !hasTrackedPose && !uiState.twoPhone.isTwoPhoneActive) {
             Column(
                 modifier = Modifier
@@ -569,12 +585,12 @@ private fun ViewportPanel(
                             .size(8.dp)
                             .background(Color.White, CircleShape)
                     )
-                    val sec = uiState.recordingElapsedMs / 1000.0
+                    val sec = live().recordingElapsedMs / 1000.0
                     Text(
                         text = if (uiState.twoPhone.isTwoPhoneActive) {
-                            String.format(Locale.US, "2-phone 3D %.1fs (%d frames) — raise arms once", sec, uiState.recordedFrameCount)
+                            String.format(Locale.US, "2-phone 3D %.1fs (%d frames) — raise arms once", sec, live().recordedFrameCount)
                         } else {
-                            String.format(Locale.US, "Recording %.1fs (%d frames)", sec, uiState.recordedFrameCount)
+                            String.format(Locale.US, "Recording %.1fs (%d frames)", sec, live().recordedFrameCount)
                         },
                         style = TabularTelemetryStyle.copy(fontSize = 12.sp, color = Color.White)
                     )
@@ -880,12 +896,13 @@ private fun MovementPresetStrip(
 @Composable
 private fun PortraitCaptureControlDock(
     uiState: MocapUiState,
+    live: () -> LiveCaptureState,
     onToggleRecording: () -> Unit,
     onSelectPreset: (SimulatedMovementPreset) -> Unit,
     onLinearZoom: (Float) -> Unit
 ) {
     val c = KineticTheme.colors
-    val angles = uiState.liveFrame?.jointAngles ?: JointAngles()
+    val angles = live().viewport.frame?.jointAngles ?: JointAngles()
 
     Column(
         modifier = Modifier
@@ -932,6 +949,7 @@ private fun PortraitCaptureControlDock(
 @Composable
 private fun LandscapeInstrumentSidePanel(
     uiState: MocapUiState,
+    live: () -> LiveCaptureState,
     onSwitchCamera: () -> Unit,
     onSelectModelChoice: (PoseModelChoice) -> Unit,
     onToggleRecording: () -> Unit,
@@ -943,7 +961,7 @@ private fun LandscapeInstrumentSidePanel(
     modifier: Modifier = Modifier
 ) {
     val c = KineticTheme.colors
-    val angles = uiState.liveFrame?.jointAngles ?: JointAngles()
+    val angles = live().viewport.frame?.jointAngles ?: JointAngles()
 
     Column(
         modifier = modifier
@@ -959,7 +977,7 @@ private fun LandscapeInstrumentSidePanel(
             verticalAlignment = Alignment.CenterVertically
         ) {
             TelemetryPill(
-                value = String.format(Locale.US, "%.0f fps", uiState.telemetry.currentFps),
+                value = String.format(Locale.US, "%.0f fps", live().telemetry.currentFps),
                 accent = c.trackingLocked
             )
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {

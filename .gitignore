@@ -32,6 +32,8 @@ credentials.json
 # Large ML Model Binaries (downloaded via Gradle task / runtime downloader)
 **/*.task
 **/*.onnx
+# The tiny ONNX fixture the unit tests load (61 KB) is source, not a downloaded model.
+!app/src/test/resources/**/*.onnx
 **/*.tflite
 backend/models/*.pt
 backend/models/*.pth
@@ -45,3 +47,7 @@ venv/
 .pytest_cache/
 backend/uploads/
 backend/outputs/
+
+# Local build logs and dependency dumps
+build_log.txt
+deps.txt

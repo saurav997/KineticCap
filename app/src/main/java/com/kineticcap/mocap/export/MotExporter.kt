@@ -2,7 +2,6 @@ package com.kineticcap.mocap.export
 
 import com.kineticcap.mocap.biomechanics.ButterworthFilter
 import com.kineticcap.mocap.domain.model.CaptureSession
-import java.util.Locale
 
 /**
  * Exports OpenSim Inverse Kinematics compatible `.mot` motion files (`LaiUhlrich2022` DOFs).
@@ -108,10 +107,10 @@ object MotExporter {
         for (i in 0 until nRows) {
             val rawTimeSec = (frames[i].timestampMs - t0Ms) / 1000.0
             val timeSec = if (i > 0 && rawTimeSec <= 0.0) i / fps.toDouble() else rawTimeSec.coerceAtLeast(0.0)
-            sb.append(String.format(Locale.US, "%.5f", timeSec))
+            sb.appendFixed(timeSec, 5)
             for (ch in channels.indices) {
                 val v = channels[ch][i].let { if (it.isFinite()) it else 0f }
-                sb.append('\t').append(String.format(Locale.US, "%.4f", v))
+                sb.append('\t').appendFixed(v, 4)
             }
             sb.append('\n')
         }

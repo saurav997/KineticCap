@@ -1,4 +1,4 @@
-# Keep ONNX Runtime JNI classes
+# ONNX Runtime's native code calls back into these Java classes by name.
 -keep class ai.onnxruntime.** { *; }
-# Keep optional dynamic MediaPipe Pose Landmarker bridge if added by downstream builds
+# MediaPipe Tasks references optional classes (annotations, AutoValue) that are absent at runtime.
 -dontwarn com.google.mediapipe.**

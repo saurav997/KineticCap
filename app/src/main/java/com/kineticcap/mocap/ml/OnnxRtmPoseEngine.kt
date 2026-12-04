@@ -4,13 +4,18 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.content.Context
+import android.graphics.Bitmap
 import android.os.SystemClock
 import com.kineticcap.mocap.domain.model.BodyLandmarkIndex
 import com.kineticcap.mocap.domain.model.HardwareDelegate
 import com.kineticcap.mocap.domain.model.LandmarkPoint
 import com.kineticcap.mocap.domain.model.PoseModelChoice
 import java.io.File
+import java.io.FileInputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.nio.channels.FileChannel
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.max
@@ -54,6 +59,10 @@ class OnnxRtmPoseEngine : PoseEstimatorEngine {
     private var inputWidth: Int = 192
     private var inputHeight: Int = 256
     private var reusableInputFloats = FloatArray(3 * inputHeight * inputWidth)
+    private var reusableArgb = IntArray(0)
+    private var inputBuffer: FloatBuffer? = null
+    private var inputTensor: OnnxTensor? = null
+    private var inputs: Map<String, OnnxTensor>? = null
 
     // Temporal person ROI tracker (improves far-field >3m accuracy without a 2nd detector network)
     private var trackedPersonRoi: NormalizedCropWindow? = null
@@ -80,88 +89,96 @@ class OnnxRtmPoseEngine : PoseEstimatorEngine {
         val manifest = REGISTRY[modelChoice] ?: REGISTRY.getValue(PoseModelChoice.ONNX_RTMPOSE_M)
         inputWidth = manifest.inputWidth
         inputHeight = manifest.inputHeight
-        reusableInputFloats = FloatArray(3 * inputHeight * inputWidth)
-
-        val modelBytes = loadModelBytes(context, manifest.expectedAssetFileName) ?: run {
-            activeDelegateLabel = "Model binary not staged (${manifest.expectedAssetFileName})"
-            isReady = false
-            return false
+        val relativePath = manifest.expectedAssetFileName
+        val localOverride = File(context.filesDir, relativePath)
+        // The model is memory-mapped, never read into the Java heap (it is tens of MB).
+        val ready = when {
+            localOverride.isFile && localOverride.length() > 128L ->
+                initializeSession(delegate) { env, opts -> env.createSession(localOverride.absolutePath, opts) }
+            else -> {
+                val mapped = runCatching { mapAsset(context, relativePath) }.getOrNull()
+                if (mapped == null) {
+                    activeDelegateLabel = "Model binary not staged ($relativePath)"
+                    isReady = false
+                    return false
+                }
+                initializeSession(delegate) { env, opts -> env.createSession(mapped, opts) }
+            }
         }
-
-        return initializeFromBytes(modelBytes, delegate)
+        return ready
     }
 
+    /** Test entry point: a model held in memory. */
     fun initializeFromBytes(
         modelBytes: ByteArray,
         delegate: HardwareDelegate = HardwareDelegate.CPU_XNNPACK
     ): Boolean {
         close()
-        return runCatching {
-            val env = OrtEnvironment.getEnvironment()
-            val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
-            val opts = OrtSession.SessionOptions().apply {
-                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+        return initializeSession(delegate) { env, opts -> env.createSession(modelBytes, opts) }
+    }
+
+    private fun initializeSession(
+        delegate: HardwareDelegate,
+        create: (OrtEnvironment, OrtSession.SessionOptions) -> OrtSession
+    ): Boolean = runCatching {
+        val env = OrtEnvironment.getEnvironment()
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+        val opts = OrtSession.SessionOptions().apply {
+            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            // Idle worker threads must sleep between frames instead of spinning on a core.
+            addConfigEntry("session.intra_op.allow_spinning", "0")
+            if (delegate == HardwareDelegate.NNAPI) {
+                // NNAPI is deprecated since Android 15 and often slower than XNNPACK on vendor drivers,
+                // so it runs only when chosen explicitly.
                 setIntraOpNumThreads(threads)
-                when (delegate) {
-                    HardwareDelegate.AUTO_NPU_GPU, HardwareDelegate.NNAPI, HardwareDelegate.GPU -> {
-                        val nnapiOk = runCatching { addNnapi(); true }.getOrDefault(false)
-                        if (nnapiOk) {
-                            activeDelegateLabel = "ONNX NNAPI (NPU/DSP)"
-                        } else {
-                            val xnnOk = runCatching {
-                                val m = javaClass.getMethod("addXnnpack", Map::class.java)
-                                m.invoke(this, mapOf("intra_op_num_threads" to threads.toString()))
-                                true
-                            }.getOrDefault(false)
-                            activeDelegateLabel = if (xnnOk) "ONNX XNNPACK (${threads}T)" else "ONNX CPU SIMD (${threads}T)"
-                        }
-                    }
-                    HardwareDelegate.CPU_XNNPACK -> {
-                        val xnnOk = runCatching {
-                            val m = javaClass.getMethod("addXnnpack", Map::class.java)
-                            m.invoke(this, mapOf("intra_op_num_threads" to threads.toString()))
-                            true
-                        }.getOrDefault(false)
-                        activeDelegateLabel = if (xnnOk) "ONNX XNNPACK (${threads}T)" else "ONNX CPU SIMD (${threads}T)"
-                    }
+                val nnapiOk = runCatching { addNnapi(); true }.getOrDefault(false)
+                activeDelegateLabel = if (nnapiOk) "ONNX NNAPI" else "ONNX CPU (${threads}T)"
+            } else {
+                // With XNNPACK the session pool stays at one thread and XNNPACK owns the cores (ORT guidance).
+                setIntraOpNumThreads(1)
+                val xnnOk = runCatching { addXnnpack(mapOf("intra_op_num_threads" to threads.toString())); true }
+                    .getOrDefault(false)
+                if (!xnnOk) setIntraOpNumThreads(threads)
+                activeDelegateLabel = if (xnnOk) "ONNX XNNPACK (${threads}T)" else "ONNX CPU (${threads}T)"
+            }
+        }
+        val session = create(env, opts)
+        inputName = session.inputNames.firstOrNull() ?: "input"
+
+        session.inputInfo[inputName]?.info?.let { info ->
+            if (info is ai.onnxruntime.TensorInfo && info.shape.size == 4) {
+                val h = info.shape[2].toInt()
+                val w = info.shape[3].toInt()
+                if (h > 32 && w > 32) {
+                    inputHeight = h
+                    inputWidth = w
                 }
             }
-            val session = env.createSession(modelBytes, opts)
-            inputName = session.inputNames.firstOrNull() ?: "input"
+        }
+        reusableInputFloats = FloatArray(3 * inputHeight * inputWidth)
+        // One direct input buffer and tensor for the session's life: ORT reads it in place each frame.
+        val direct = ByteBuffer.allocateDirect(reusableInputFloats.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        inputBuffer = direct
+        inputTensor = OnnxTensor.createTensor(env, direct, longArrayOf(1L, 3L, inputHeight.toLong(), inputWidth.toLong()))
+        inputs = mapOf(inputName to inputTensor!!)
 
-            session.inputInfo[inputName]?.info?.let { info ->
-                if (info is ai.onnxruntime.TensorInfo && info.shape.size == 4) {
-                    val h = info.shape[2].toInt()
-                    val w = info.shape[3].toInt()
-                    if (h > 32 && w > 32) {
-                        inputHeight = h
-                        inputWidth = w
-                        reusableInputFloats = FloatArray(3 * inputHeight * inputWidth)
-                    }
-                }
+        ortEnv = env
+        ortSession = session
+        trackedPersonRoi = null
+        isReady = true
+        true
+    }.getOrElse {
+        activeDelegateLabel = "ONNX init fallback (${it.javaClass.simpleName})"
+        isReady = false
+        false
+    }
+
+    private fun mapAsset(context: Context, relativePath: String): ByteBuffer =
+        context.assets.openFd(relativePath).use { afd ->
+            FileInputStream(afd.fileDescriptor).channel.use { channel ->
+                channel.map(FileChannel.MapMode.READ_ONLY, afd.startOffset, afd.declaredLength)
             }
-
-            ortEnv = env
-            ortSession = session
-            trackedPersonRoi = null
-            isReady = true
-            true
-        }.getOrElse {
-            activeDelegateLabel = "ONNX init fallback (${it.javaClass.simpleName})"
-            isReady = false
-            false
         }
-    }
-
-    private fun loadModelBytes(context: Context, relativePath: String): ByteArray? {
-        val localOverride = File(context.filesDir, relativePath)
-        if (localOverride.exists() && localOverride.length() > 128L) {
-            return runCatching { localOverride.readBytes() }.getOrNull()
-        }
-        return runCatching {
-            context.assets.open(relativePath).use { it.readBytes() }
-        }.getOrNull()
-    }
 
     /**
      * Computes an aspect-preserving letterbox crop window covering the full `[0..1] x [0..1]`
@@ -230,14 +247,19 @@ class OnnxRtmPoseEngine : PoseEstimatorEngine {
         )
     }
 
-    override fun estimateFromRgba(
-        rgbaBuffer: IntArray,
-        width: Int,
-        height: Int,
-        timestampMs: Long
-    ): RawPoseDetection? {
-        val env = ortEnv ?: return null
+    override fun estimate(frame: Bitmap, timestampMs: Long): RawPoseDetection? {
+        val width = frame.width
+        val height = frame.height
+        if (width <= 0 || height <= 0) return null
+        if (reusableArgb.size < width * height) reusableArgb = IntArray(width * height)
+        frame.getPixels(reusableArgb, 0, width, 0, 0, width, height)
+        return estimateFromArgb(reusableArgb, width, height)
+    }
+
+    internal fun estimateFromArgb(rgbaBuffer: IntArray, width: Int, height: Int): RawPoseDetection? {
         val session = ortSession ?: return null
+        val buffer = inputBuffer ?: return null
+        val feeds = inputs ?: return null
         if (!isReady || width <= 0 || height <= 0 || rgbaBuffer.size < width * height) return null
 
         val tStartNs = SystemClock.elapsedRealtimeNanos()
@@ -254,40 +276,40 @@ class OnnxRtmPoseEngine : PoseEstimatorEngine {
             cropWindow = activeWindow
         )
 
-        val shape = longArrayOf(1L, 3L, inputHeight.toLong(), inputWidth.toLong())
+        buffer.clear()
+        buffer.put(reusableInputFloats)
+        buffer.rewind()
         return runCatching {
-            OnnxTensor.createTensor(env, FloatBuffer.wrap(reusableInputFloats), shape).use { tensor ->
-                session.run(mapOf(inputName to tensor)).use { result ->
-                    val latencyMs = (SystemClock.elapsedRealtimeNanos() - tStartNs) / 1_000_000f
-                    val landmarks = decodeOutputsTo33Landmarks(result, activeWindow, width, height)
-                    val confidentJointCount = landmarks.count { it.confidence >= 0.30f }
-                    val meanConf = if (landmarks.isNotEmpty()) {
-                        landmarks.sumOf { it.confidence.toDouble() }.toFloat() / landmarks.size
-                    } else 0f
+            session.run(feeds).use { result ->
+                val latencyMs = (SystemClock.elapsedRealtimeNanos() - tStartNs) / 1_000_000f
+                val landmarks = decodeOutputsTo33Landmarks(result, activeWindow, width, height)
+                val confidentJointCount = landmarks.count { it.confidence >= 0.30f }
+                val meanConf = if (landmarks.isNotEmpty()) {
+                    landmarks.sumOf { it.confidence.toDouble() }.toFloat() / landmarks.size
+                } else 0f
 
-                    // Reject blank-background frames where SimCC has no confident human peaks
-                    if (confidentJointCount < 6 || meanConf < 0.24f) {
-                        trackedPersonRoi = null
-                        return@use RawPoseDetection(
-                            landmarks = emptyList(),
-                            isMediaPipeWorldConvention = false,
-                            inferenceLatencyMs = latencyMs
-                        )
-                    }
-
-                    // Maintain or reset temporal ROI lock
-                    trackedPersonRoi = if (meanConf >= 0.38f) {
-                        updateTemporalRoiFromLandmarks(landmarks, width, height, inputWidth, inputHeight)
-                    } else {
-                        null
-                    }
-
-                    RawPoseDetection(
-                        landmarks = landmarks,
+                // Reject blank-background frames where SimCC has no confident human peaks
+                if (confidentJointCount < 6 || meanConf < 0.24f) {
+                    trackedPersonRoi = null
+                    return@use RawPoseDetection(
+                        landmarks = emptyList(),
                         isMediaPipeWorldConvention = false,
                         inferenceLatencyMs = latencyMs
                     )
                 }
+
+                // Maintain or reset temporal ROI lock
+                trackedPersonRoi = if (meanConf >= 0.38f) {
+                    updateTemporalRoiFromLandmarks(landmarks, width, height, inputWidth, inputHeight)
+                } else {
+                    null
+                }
+
+                RawPoseDetection(
+                    landmarks = landmarks,
+                    isMediaPipeWorldConvention = false,
+                    inferenceLatencyMs = latencyMs
+                )
             }
         }.getOrNull()
     }
@@ -719,6 +741,10 @@ class OnnxRtmPoseEngine : PoseEstimatorEngine {
     override fun close() {
         runCatching { ortSession?.close() }
         ortSession = null
+        runCatching { inputTensor?.close() }
+        inputTensor = null
+        inputBuffer = null
+        inputs = null
         trackedPersonRoi = null
         isReady = false
     }

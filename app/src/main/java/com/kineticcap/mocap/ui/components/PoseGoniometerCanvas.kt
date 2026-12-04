@@ -36,15 +36,24 @@ import kotlin.math.sin
  * axial lumbar-cervical spine & cranial reference, translucent joint-angle sector arcs with
  * direct degree callouts, and a Center-of-Mass plumb crosshair.
  */
+/** What the overlay draws: one pose frame and the camera image it was measured on. */
+data class PoseViewport(
+    val frame: PoseFrame? = null,
+    val frameWidth: Int = 480,
+    val frameHeight: Int = 640,
+    val mirrored: Boolean = false
+)
+
+/**
+ * The skeleton overlay. [viewport] is read inside the draw phase, so a new camera frame redraws
+ * only this canvas and recomposes nothing.
+ */
 @Composable
 fun PoseGoniometerCanvas(
-    poseFrame: PoseFrame?,
-    sourceWidth: Int,
-    sourceHeight: Int,
+    viewport: () -> PoseViewport,
     showGoniometerArcs: Boolean,
     show43Markers: Boolean,
     showBackdropGrid: Boolean,
-    mirrorHorizontally: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val themeColors = KineticTheme.colors
@@ -60,6 +69,8 @@ fun PoseGoniometerCanvas(
         }
     }
 
+    val plumbDash = remember { PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f) }
+
     Canvas(modifier = modifier) {
         val cw = size.width
         val ch = size.height
@@ -69,7 +80,11 @@ fun PoseGoniometerCanvas(
             drawOpticalReferenceGrid(cw, ch, gridLineColor)
         }
 
-        val frame = poseFrame ?: return@Canvas
+        val current = viewport()
+        val sourceWidth = current.frameWidth
+        val sourceHeight = current.frameHeight
+        val mirrorHorizontally = current.mirrored
+        val frame = current.frame ?: return@Canvas
         val landmarks = frame.landmarks
         if (landmarks.size < 33) return@Canvas
 
@@ -110,7 +125,7 @@ fun PoseGoniometerCanvas(
             start = Offset(midHipX, midHipY),
             end = Offset(midHipX, floorY.coerceAtMost(ch - 6f)),
             strokeWidth = 1.2.dp.toPx(),
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
+            pathEffect = plumbDash
         )
         val crossR = 6.dp.toPx()
         val clampFloorY = floorY.coerceAtMost(ch - 8f)

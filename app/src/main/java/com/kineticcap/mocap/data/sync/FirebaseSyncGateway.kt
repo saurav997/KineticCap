@@ -12,6 +12,7 @@ import androidx.credentials.exceptions.NoCredentialException
 import com.google.android.gms.tasks.Task
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
@@ -19,6 +20,7 @@ import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
 internal fun readableAuthError(error: Throwable): String {
@@ -34,7 +36,9 @@ internal fun readableAuthError(error: Throwable): String {
 
 data class CloudSnapshot(
     val sessionPayloads: List<String> = emptyList(),
-    val settingsPayload: String? = null
+    val settingsPayload: String? = null,
+    /** Highest `updatedAtEpochMs` seen, the cursor for the next incremental pull. */
+    val newestUpdatedAtEpochMs: Long = 0L
 )
 
 class CloudListenHandle(private val registrations: List<ListenerRegistration>) {
@@ -50,26 +54,31 @@ class CloudListenHandle(private val registrations: List<ListenerRegistration>) {
  * When google-services.json was not baked into the build, [configured] is false
  * and nothing here starts the camera or a pose model.
  */
-class FirebaseSyncGateway(private val context: Context) {
-    fun configured(): Boolean {
+class FirebaseSyncGateway(context: Context) {
+    private val context: Context = context.applicationContext
+
+    /** Whether google-services.json was baked into this build. Decided once per process. */
+    fun configured(): Boolean = configuredInProcess ?: synchronized(Companion) {
+        configuredInProcess ?: detectConfigured().also { configuredInProcess = it }
+    }
+
+    private fun detectConfigured(): Boolean {
         val id = context.resources.getIdentifier("google_app_id", "string", context.packageName)
         if (id == 0) return false
         return try {
-            if (FirebaseApp.getApps(context).isEmpty()) {
-                FirebaseApp.initializeApp(context) != null
-            } else {
-                true
-            }
+            FirebaseApp.getApps(context).isNotEmpty() || FirebaseApp.initializeApp(context) != null
         } catch (_: Throwable) {
             false
         }
     }
 
+    /** A network that reached the internet (not a captive portal). */
     fun online(): Boolean {
         val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false
         val network = manager.activeNetwork ?: return false
         val caps = manager.getNetworkCapabilities(network) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
     }
 
     fun uid(): String? = authOrNull()?.currentUser?.uid
@@ -117,6 +126,8 @@ class FirebaseSyncGateway(private val context: Context) {
             Result.failure(IllegalStateException("No Google account is available on this phone."))
         } catch (error: GetCredentialException) {
             Result.failure(IllegalStateException(error.errorMessage?.toString() ?: "Google sign-in failed."))
+        } catch (_: GoogleIdTokenParsingException) {
+            Result.failure(IllegalStateException("Google returned an unreadable sign-in token. Try again."))
         }
     }
 
@@ -130,21 +141,14 @@ class FirebaseSyncGateway(private val context: Context) {
         return context.getString(id).takeIf { it.isNotBlank() }
     }
 
-    fun push(uid: String, entry: OutboxEntry, onDone: (Boolean) -> Unit) {
-        val db = firestoreOrNull()
-        if (db == null || !configured()) {
-            onDone(false)
-            return
-        }
+    /** Writes one queued row. False on any failure or after [NETWORK_TIMEOUT_MS]; the row stays queued. */
+    suspend fun push(uid: String, entry: OutboxEntry): Boolean {
+        val db = firestoreOrNull() ?: return false
+        val user = db.collection("users").document(uid)
         val doc = when (entry.kind) {
-            OutboxDrainer.KIND_SESSION -> db.collection("users").document(uid).collection("sessions").document(entry.entityId)
-            OutboxDrainer.KIND_SETTINGS -> db.collection("users").document(uid).collection("settings").document("pipeline")
-            OutboxDrainer.KIND_LAB_PROJECT -> db.collection("users").document(uid).collection("labProjects").document(entry.entityId)
-            OutboxDrainer.KIND_LAB_RUN -> db.collection("users").document(uid).collection("labRuns").document(entry.entityId)
-            else -> {
-                onDone(false)
-                return
-            }
+            OutboxDrainer.KIND_SESSION -> user.collection("sessions").document(entry.entityId)
+            OutboxDrainer.KIND_SETTINGS -> user.collection("settings").document("pipeline")
+            else -> return false
         }
         val fields = linkedMapOf<String, Any>(
             "payload" to entry.payloadJson,
@@ -153,45 +157,74 @@ class FirebaseSyncGateway(private val context: Context) {
         if (entry.kind == OutboxDrainer.KIND_SESSION) {
             runCatching { fields.putAll(sessionCloudExtras(entry.payloadJson)) }
         }
-        doc.set(fields)
-            .addOnSuccessListener { onDone(true) }
-            .addOnFailureListener { onDone(false) }
+        return doc.set(fields).awaitSucceeded()
     }
 
-    suspend fun pull(uid: String): CloudSnapshot {
+    /**
+     * Documents changed since [sinceEpochMs] (inclusive, so a document written in the same millisecond
+     * on another phone is not missed; applying it twice is a no-op).
+     */
+    suspend fun pull(uid: String, sinceEpochMs: Long = 0L): CloudSnapshot {
         val db = firestoreOrNull() ?: return CloudSnapshot()
         if (uid.isBlank()) return CloudSnapshot()
-        val sessionSnap = db.collection("users").document(uid).collection("sessions").get().awaitOrNull()
-        val settingsSnap = db.collection("users").document(uid)
-            .collection("settings").document("pipeline").get().awaitOrNull()
+        val user = db.collection("users").document(uid)
+        val sessionSnap = user.collection("sessions")
+            .whereGreaterThanOrEqualTo("updatedAtEpochMs", sinceEpochMs)
+            .get().awaitOrNull()
+        val settingsSnap = user.collection("settings").document("pipeline").get().awaitOrNull()
+        val docs = sessionSnap?.documents.orEmpty()
         return CloudSnapshot(
-            sessionPayloads = sessionSnap?.documents?.mapNotNull { it.getString("payload") }.orEmpty(),
-            settingsPayload = settingsSnap?.getString("payload")
+            sessionPayloads = docs.mapNotNull { it.getString("payload") },
+            settingsPayload = settingsSnap?.getString("payload"),
+            newestUpdatedAtEpochMs = docs.maxOfOrNull { it.getLong("updatedAtEpochMs") ?: 0L } ?: sinceEpochMs
         )
     }
 
-    fun listen(uid: String, onChange: (List<String>, String?) -> Unit): CloudListenHandle? {
+    /**
+     * Live changes in the user's folder. Delivers only documents that changed, skips this phone's own
+     * pending writes (their echo is already applied locally), and reports a listener error once so the
+     * caller can re-attach.
+     */
+    fun listen(
+        uid: String,
+        onChange: (sessionPayloads: List<String>, settingsPayload: String?) -> Unit,
+        onError: (Throwable) -> Unit
+    ): CloudListenHandle? {
         val db = firestoreOrNull() ?: return null
         if (uid.isBlank()) return null
-        var sessionPayloads: List<String> = emptyList()
-        var settingsPayload: String? = null
-        val sessionsReg = db.collection("users").document(uid).collection("sessions")
-            .addSnapshotListener { snap, _ ->
-                sessionPayloads = snap?.documents?.mapNotNull { it.getString("payload") }.orEmpty()
-                onChange(sessionPayloads, settingsPayload)
+        val user = db.collection("users").document(uid)
+        val sessionsReg = user.collection("sessions").addSnapshotListener { snap, error ->
+            if (error != null) {
+                onError(error)
+                return@addSnapshotListener
             }
-        val settingsReg = db.collection("users").document(uid)
-            .collection("settings").document("pipeline")
-            .addSnapshotListener { snap, _ ->
-                settingsPayload = snap?.getString("payload")
-                onChange(sessionPayloads, settingsPayload)
+            if (snap == null || snap.metadata.hasPendingWrites()) return@addSnapshotListener
+            val changed = snap.documentChanges.mapNotNull { it.document.getString("payload") }
+            if (changed.isNotEmpty()) onChange(changed, null)
+        }
+        val settingsReg = user.collection("settings").document("pipeline").addSnapshotListener { snap, error ->
+            if (error != null) {
+                onError(error)
+                return@addSnapshotListener
             }
+            if (snap == null || snap.metadata.hasPendingWrites()) return@addSnapshotListener
+            snap.getString("payload")?.let { onChange(emptyList(), it) }
+        }
         return CloudListenHandle(listOf(sessionsReg, settingsReg))
     }
 
-    private suspend fun <T> Task<T>.awaitOrNull(): T? = suspendCancellableCoroutine { cont ->
-        addOnSuccessListener { if (cont.isActive) cont.resume(it) }
-        addOnFailureListener { if (cont.isActive) cont.resume(null) }
+    private suspend fun Task<*>.awaitSucceeded(): Boolean = withTimeoutOrNull(NETWORK_TIMEOUT_MS) {
+        suspendCancellableCoroutine { cont ->
+            addOnSuccessListener { if (cont.isActive) cont.resume(true) }
+            addOnFailureListener { if (cont.isActive) cont.resume(false) }
+        }
+    } ?: false
+
+    private suspend fun <T> Task<T>.awaitOrNull(): T? = withTimeoutOrNull(NETWORK_TIMEOUT_MS) {
+        suspendCancellableCoroutine { cont ->
+            addOnSuccessListener { if (cont.isActive) cont.resume(it) }
+            addOnFailureListener { if (cont.isActive) cont.resume(null) }
+        }
     }
 
     private fun authOrNull(): FirebaseAuth? = if (configured()) FirebaseAuth.getInstance() else null
@@ -207,5 +240,12 @@ class FirebaseSyncGateway(private val context: Context) {
                 .addOnSuccessListener { if (cont.isActive) cont.resume(Result.success(Unit)) }
                 .addOnFailureListener { if (cont.isActive) cont.resume(Result.failure(it)) }
         }
+    }
+
+    private companion object {
+        const val NETWORK_TIMEOUT_MS = 20_000L
+
+        @Volatile
+        var configuredInProcess: Boolean? = null
     }
 }

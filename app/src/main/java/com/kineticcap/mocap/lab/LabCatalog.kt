@@ -19,8 +19,7 @@ data class LabProject(
     val title: String,
     val group: String,
     val input: LabInput,
-    val rateHz: Int = 50,
-    val builtIn: Boolean = true
+    val rateHz: Int = 50
 )
 
 object LabCatalog {
@@ -36,6 +35,7 @@ object LabCatalog {
         LabProject("attitude", "Attitude", "Mechanics", LabInput.ATTITUDE, rateHz = 25)
     )
 
-    fun byId(id: String, custom: List<LabProject> = emptyList()): LabProject? =
-        (builtIn + custom).firstOrNull { it.id == id }
+    private val byIdIndex: Map<String, LabProject> = builtIn.associateBy { it.id }
+
+    fun byId(id: String): LabProject? = byIdIndex[id]
 }

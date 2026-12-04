@@ -31,20 +31,14 @@ class LabSensorHub(context: Context) {
     private var handler: Handler? = null
     private var referencePressure = Float.NaN
     private var ticker: Runnable? = null
-    @Volatile private var latest: LabReading = LabReading(emptyList(), missing = "Choose a measurement.")
-
-    fun current(): LabReading = latest
 
     fun start(project: LabProject, onUpdate: (LabReading) -> Unit) {
         stop()
         val generation = buffer.open()
-        latest = LabReading(emptyList())
         val sensor = sensors.getDefaultSensor(project.input.sensorType)
         if (sensor == null) {
             val name = if (project.id == "attitude") "rotation sensor" else project.input.name.lowercase().replace('_', ' ')
-            val reading = LabReading(emptyList(), missing = "This phone has no $name.")
-            latest = reading
-            onUpdate(reading)
+            onUpdate(LabReading(emptyList(), missing = "This phone has no $name."))
             return
         }
         referencePressure = Float.NaN
@@ -68,7 +62,6 @@ class LabSensorHub(context: Context) {
                 val sample = buffer.read(generation)
                 if (sample != null) {
                     val reading = format(project, sample)
-                    latest = reading
                     main.post { onUpdate(reading) }
                 }
                 loop.postDelayed(this, delayMs)
@@ -86,14 +79,9 @@ class LabSensorHub(context: Context) {
         ticker?.let { oldHandler?.removeCallbacks(it) }
         ticker = null
         oldListener?.let { sensors.unregisterListener(it) }
+        // No join: the buffer generation below already rejects any sample the old thread still delivers,
+        // and joining here blocked the main thread for up to two seconds.
         oldThread?.quitSafely()
-        if (oldThread != null) {
-            try {
-                oldThread.join(2_000)
-            } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
-            }
-        }
         thread = null
         handler = null
         buffer.close()

@@ -1,6 +1,7 @@
 package com.kineticcap.mocap.camera
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
 import android.os.SystemClock
@@ -28,6 +29,7 @@ import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import com.kineticcap.mocap.domain.model.CaptureQuality
+import java.nio.ByteBuffer
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
@@ -198,18 +200,21 @@ object ViewportCoordinateMapper {
 }
 
 /**
- * Low-latency Jetpack CameraX (`1.4.1`) + `Camera2Interop` capture & pose analysis controller:
+ * Low-latency Jetpack CameraX + `Camera2Interop` capture & pose analysis controller:
  * - `ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST` zero-backlog ring buffer
  * - Native NEON/libyuv `OUTPUT_IMAGE_FORMAT_RGBA_8888` with `setOutputImageRotationEnabled(true)`
  * - Locked `[30, 30]` AE target FPS range via `Camera2Interop` to suppress motion blur
  * - Hardware focal-length & physical sensor dimension extraction via `Camera2CameraInfo`
- * - Zero-allocation bulk byte-to-ARGB8888 transfer preserving true Left/Right chirality
+ * - One native copy per frame into a reused ARGB_8888 bitmap, preserving true Left/Right chirality
+ * - [shouldAnalyze] lets the thermal guard drop a frame before any pixel is copied
  */
 class CameraPoseController(
     private val context: Context,
     private val onIntrinsicsAvailable: (CameraHardwareIntrinsics) -> Unit,
     private val onZoomChanged: (CameraZoom) -> Unit,
-    private val onFrameAvailable: (rgba: IntArray, uprightWidth: Int, uprightHeight: Int, timestampMs: Long, isMirrored: Boolean) -> Unit
+    private val shouldAnalyze: () -> Boolean = { true },
+    /** The frame bitmap is reused for the next frame; consumers must finish with it before returning. */
+    private val onFrameAvailable: (frame: Bitmap, timestampMs: Long, isMirrored: Boolean) -> Unit
 ) {
     private var cameraProvider: ProcessCameraProvider? = null
     private var boundCamera: Camera? = null
@@ -225,8 +230,8 @@ class CameraPoseController(
         )
     }
 
-    private var reusableRowBytes = ByteArray(640 * 480 * 4)
-    private var reusableRgba = IntArray(640 * 480)
+    private var frameBitmap: Bitmap? = null
+    private var packedRows: ByteBuffer? = null
     private val bindGeneration = AtomicLong(0L)
     @Volatile
     private var isFrontSensor: Boolean = false
@@ -412,7 +417,7 @@ class CameraPoseController(
     private fun attachAnalyzer(imageAnalysis: ImageAnalysis, executor: ExecutorService) {
         imageAnalysis.setAnalyzer(executor) { imageProxy ->
             try {
-                processRgbaImageProxy(imageProxy, isFrontSensor)
+                if (shouldAnalyze()) processRgbaImageProxy(imageProxy, isFrontSensor)
             } finally {
                 imageProxy.close()
             }
@@ -504,48 +509,46 @@ class CameraPoseController(
     }
 
     private fun processRgbaImageProxy(image: ImageProxy, isFront: Boolean) {
-        val captureTimeMs = SystemClock.elapsedRealtime()
-        val srcW = image.width
-        val srcH = image.height
-        if (srcW <= 0 || srcH <= 0 || image.planes.isEmpty()) return
-
+        val width = image.width
+        val height = image.height
+        if (width <= 0 || height <= 0 || image.planes.isEmpty()) return
         val plane = image.planes[0]
-        val buf = plane.buffer
-        buf.rewind()
-        val totalBytes = buf.remaining()
-        if (totalBytes < srcW * 4) return
+        val source = plane.buffer
+        source.rewind()
+        val rowBytes = width * 4
+        if (source.remaining() < rowBytes) return
 
-        if (reusableRowBytes.size < totalBytes) {
-            reusableRowBytes = ByteArray(totalBytes)
-        }
-        buf.get(reusableRowBytes, 0, totalBytes)
-
-        val rowStride = plane.rowStride
-        val pixelStride = plane.pixelStride.coerceAtLeast(4)
-        val step = if (maxOf(srcW, srcH) > 720) 2 else 1
-        val outW = srcW / step
-        val outH = srcH / step
-        val neededPixels = outW * outH
-        if (reusableRgba.size < neededPixels) {
-            reusableRgba = IntArray(neededPixels)
-        }
-
-        val maxByteIndex = totalBytes - 3
-        var dstIdx = 0
-        for (oy in 0 until outH) {
-            val rowBase = (oy * step) * rowStride
-            for (ox in 0 until outW) {
-                val off = (rowBase + (ox * step) * pixelStride).coerceIn(0, maxByteIndex)
-                val r = reusableRowBytes[off].toInt() and 0xFF
-                val g = reusableRowBytes[off + 1].toInt() and 0xFF
-                val b = reusableRowBytes[off + 2].toInt() and 0xFF
-                reusableRgba[dstIdx++] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        val bitmap = frameBitmap?.takeIf { it.width == width && it.height == height && !it.isRecycled }
+            ?: Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { frameBitmap = it }
+        // An ARGB_8888 bitmap stores RGBA bytes, the same layout as CameraX RGBA_8888, so this is one memcpy.
+        if (plane.rowStride == rowBytes && plane.pixelStride == 4) {
+            bitmap.copyPixelsFromBuffer(source)
+        } else {
+            val packed = packedRows?.takeIf { it.capacity() >= rowBytes * height }
+                ?: ByteBuffer.allocateDirect(rowBytes * height).also { packedRows = it }
+            packed.clear()
+            for (row in 0 until height) {
+                source.limit((row * plane.rowStride + rowBytes).coerceAtMost(source.capacity()))
+                source.position(row * plane.rowStride)
+                packed.put(source)
             }
+            packed.flip()
+            bitmap.copyPixelsFromBuffer(packed)
         }
 
         // CameraX ImageAnalysis RGBA_8888 is upright and un-mirrored (preserving true Left/Right chirality),
         // while PreviewView mirrors front camera horizontally for natural selfie feedback.
-        onFrameAvailable(reusableRgba, outW, outH, captureTimeMs, isFront)
+        onFrameAvailable(bitmap, frameTimestampMs(image), isFront)
+    }
+
+    /**
+     * Exposure time from the sensor, in the elapsedRealtime base, so smoothing and exported time do not
+     * carry analyzer scheduling jitter. A sensor clock in another base falls back to arrival time.
+     */
+    private fun frameTimestampMs(image: ImageProxy): Long {
+        val now = SystemClock.elapsedRealtime()
+        val sensorMs = image.imageInfo.timestamp / 1_000_000L
+        return if (sensorMs in (now - 1_000L)..now) sensorMs else now
     }
 
     fun stop() {

@@ -39,7 +39,10 @@ import java.util.concurrent.atomic.AtomicReference
  */
 class RealDevicePipelineInstrumentationTest {
 
-    private data class DecodedImage(val rgba: IntArray, val width: Int, val height: Int)
+    private data class DecodedImage(val bitmap: Bitmap) {
+        val width: Int get() = bitmap.width
+        val height: Int get() = bitmap.height
+    }
 
     private fun loadRealHumanPosePhoto(): DecodedImage {
         val testContext = InstrumentationRegistry.getInstrumentation().context
@@ -49,11 +52,7 @@ class RealDevicePipelineInstrumentationTest {
         requireNotNull(rawBmp) { "Failed to decode test_human_pose.jpg from androidTest assets" }
         val scaled = Bitmap.createScaledBitmap(rawBmp, 480, 640, true)
         if (scaled !== rawBmp) rawBmp.recycle()
-        val pixels = IntArray(scaled.width * scaled.height)
-        scaled.getPixels(pixels, 0, scaled.width, 0, 0, scaled.width, scaled.height)
-        val out = DecodedImage(pixels, scaled.width, scaled.height)
-        scaled.recycle()
-        return out
+        return DecodedImage(scaled)
     }
 
     @Test
@@ -68,7 +67,7 @@ class RealDevicePipelineInstrumentationTest {
             "MediaPipe Lite must initialize from bundled asset",
             mpLite.initialize(context, PoseModelChoice.MEDIAPIPE_LITE, HardwareDelegate.AUTO_NPU_GPU)
         )
-        val firstLite = mpLite.estimateFromRgba(photo.rgba, photo.width, photo.height, 100L)
+        val firstLite = mpLite.estimate(photo.bitmap, 100L)
         assertNotNull(firstLite)
         assertEquals("MediaPipe Lite must detect 33 landmarks on real human photo", 33, firstLite!!.landmarks.size)
 
@@ -76,7 +75,7 @@ class RealDevicePipelineInstrumentationTest {
         var lastLiteDet: com.kineticcap.mocap.ml.RawPoseDetection = firstLite
         val trackedFrames = 12
         repeat(trackedFrames) { i ->
-            val det = mpLite.estimateFromRgba(photo.rgba, photo.width, photo.height, 133L + i * 33L)!!
+            val det = mpLite.estimate(photo.bitmap, 133L + i * 33L)!!
             assertEquals(33, det.landmarks.size)
             mpLiteTrackMs += det.inferenceLatencyMs
             lastLiteDet = det
@@ -97,10 +96,10 @@ class RealDevicePipelineInstrumentationTest {
         // 1b. Benchmark MediaPipe Pose Lite on CPU XNNPACK to compare against Mali GPU readback
         val mpLiteCpu = MediaPipePoseEngine()
         assertTrue(mpLiteCpu.initialize(context, PoseModelChoice.MEDIAPIPE_LITE, HardwareDelegate.CPU_XNNPACK))
-        mpLiteCpu.estimateFromRgba(photo.rgba, photo.width, photo.height, 800L)
+        mpLiteCpu.estimate(photo.bitmap, 800L)
         var mpLiteCpuMs = 0f
         repeat(trackedFrames) { i ->
-            val det = mpLiteCpu.estimateFromRgba(photo.rgba, photo.width, photo.height, 833L + i * 33L)!!
+            val det = mpLiteCpu.estimate(photo.bitmap, 833L + i * 33L)!!
             assertEquals(33, det.landmarks.size)
             mpLiteCpuMs += det.inferenceLatencyMs
         }
@@ -116,13 +115,13 @@ class RealDevicePipelineInstrumentationTest {
             "MediaPipe Full must initialize from bundled asset",
             mpFull.initialize(context, PoseModelChoice.MEDIAPIPE_FULL, HardwareDelegate.AUTO_NPU_GPU)
         )
-        val firstFull = mpFull.estimateFromRgba(photo.rgba, photo.width, photo.height, 2000L)
+        val firstFull = mpFull.estimate(photo.bitmap, 2000L)
         assertNotNull(firstFull)
         assertEquals("MediaPipe Full must detect 33 landmarks on real human photo", 33, firstFull!!.landmarks.size)
 
         var mpFullTrackMs = 0f
         repeat(10) { i ->
-            val det = mpFull.estimateFromRgba(photo.rgba, photo.width, photo.height, 2033L + i * 33L)!!
+            val det = mpFull.estimate(photo.bitmap, 2033L + i * 33L)!!
             assertEquals(33, det.landmarks.size)
             mpFullTrackMs += det.inferenceLatencyMs
         }
@@ -136,14 +135,14 @@ class RealDevicePipelineInstrumentationTest {
             "ONNX RTMPose-m must initialize from bundled asset",
             onnx.initialize(context, PoseModelChoice.ONNX_RTMPOSE_M, HardwareDelegate.AUTO_NPU_GPU)
         )
-        val firstOnnx = onnx.estimateFromRgba(photo.rgba, photo.width, photo.height, 4000L)
+        val firstOnnx = onnx.estimate(photo.bitmap, 4000L)
         assertNotNull(firstOnnx)
         assertEquals("ONNX RTMPose-m must detect 33 lifted landmarks on real human photo", 33, firstOnnx!!.landmarks.size)
 
         var onnxTotalMs = 0f
         var lastOnnxDet: com.kineticcap.mocap.ml.RawPoseDetection = firstOnnx
         repeat(8) { i ->
-            val det = onnx.estimateFromRgba(photo.rgba, photo.width, photo.height, 4033L + i * 33L)!!
+            val det = onnx.estimate(photo.bitmap, 4033L + i * 33L)!!
             assertEquals(33, det.landmarks.size)
             onnxTotalMs += det.inferenceLatencyMs
             lastOnnxDet = det
@@ -158,8 +157,19 @@ class RealDevicePipelineInstrumentationTest {
             "ONNX RTMPose-m (${onnx.activeDelegateLabel}) avg=${onnxAvgMs}ms (${1000f / onnxAvgMs} fps), " +
                 "kneeR=${onnxAngles.kneeFlexionRight}deg, kneeL=${onnxAngles.kneeFlexionLeft}deg"
         )
-        assertTrue("ONNX NNAPI latency should be <160ms, got $onnxAvgMs", onnxAvgMs in 1.0f..160f)
+        assertTrue("ONNX latency should be <160ms, got $onnxAvgMs", onnxAvgMs in 1.0f..160f)
         onnx.close()
+
+        // Delegate comparison on this device: the default must not be the slower one.
+        for (delegate in listOf(HardwareDelegate.NNAPI, HardwareDelegate.CPU_XNNPACK)) {
+            val engine = OnnxRtmPoseEngine()
+            assertTrue(engine.initialize(context, PoseModelChoice.ONNX_RTMPOSE_M, delegate))
+            repeat(3) { engine.estimate(photo.bitmap, 6000L + it * 33L) }
+            var totalMs = 0f
+            repeat(10) { i -> totalMs += engine.estimate(photo.bitmap, 7000L + i * 33L)!!.inferenceLatencyMs }
+            Log.i("KineticCapBench", "ONNX delegate ${delegate.name} (${engine.activeDelegateLabel}) avg=${totalMs / 10f}ms")
+            engine.close()
+        }
     }
 
     @Test
@@ -179,7 +189,7 @@ class RealDevicePipelineInstrumentationTest {
             var ts = SystemClock.elapsedRealtime()
             while (keepRunning.get()) {
                 try {
-                    coordinator.processFrame(photo.rgba, photo.width, photo.height, ts)
+                    coordinator.processFrame(photo.bitmap, ts)
                     ts += 16L
                 } catch (t: Throwable) {
                     workerError.set(t)
@@ -216,12 +226,13 @@ class RealDevicePipelineInstrumentationTest {
     fun sessionRepositoryExportsAllFiveOpenSimFormatsOnDeviceStorage() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val repo = SessionRepository(context)
-        val sessions = repo.loadAllSessions()
-        assertTrue("Seeded sessions must load on device", sessions.isNotEmpty())
-        val session = sessions.first()
+        val session = repo.listSessions().firstNotNullOfOrNull { header ->
+            repo.loadSession(header.id)?.takeIf { it.frames.isNotEmpty() }
+        }
+        assertNotNull("A session with frames must load on device", session)
 
         for (format in ExportFormat.entries) {
-            val file = repo.exportSessionToFile(session, format, butterworthCutoffHz = 6.0f)
+            val file = repo.exportSessionToFile(session!!, format, butterworthCutoffHz = 6.0f)
             assertTrue("Exported ${format.extension} must exist and be non-empty", file.exists() && file.length() > 256L)
         }
     }

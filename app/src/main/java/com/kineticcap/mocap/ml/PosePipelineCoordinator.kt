@@ -1,6 +1,7 @@
 package com.kineticcap.mocap.ml
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.os.SystemClock
 import com.kineticcap.mocap.biomechanics.GravityAligner
 import com.kineticcap.mocap.biomechanics.JointAngleCalculator
@@ -24,7 +25,7 @@ import kotlin.concurrent.withLock
  * hardware/model fallback, confidence-adaptive 1€ smoothing, IMU gravity alignment,
  * ISB joint angle calculation, 43-marker augmentation, and live frame telemetry.
  *
- * All native JNI model lifecycles (`initialize`, `estimateFromRgba`, `close`) are guarded by
+ * All native JNI model lifecycles (`initialize`, `estimate`, `close`) are guarded by
  * `engineLock` so switching models while CameraX streams frames never triggers a native use-after-free.
  */
 class PosePipelineCoordinator(private val context: Context) {
@@ -48,7 +49,8 @@ class PosePipelineCoordinator(private val context: Context) {
 
     // Rolling FPS & latency window
     private val frameTimestampsMs = ArrayDeque<Long>(32)
-    private var droppedFrames = 0
+    private val droppedFrames = AtomicInteger(0)
+    private val skipCounter = AtomicInteger(0)
     @Volatile
     private var thermalStatusLabel = "Nominal"
     @Volatile
@@ -114,35 +116,36 @@ class PosePipelineCoordinator(private val context: Context) {
         }
     }
 
-    fun resetTracking() {
-        engineLock.withLock {
-            smoother.reset()
-            frameCounter.set(0)
-            synchronized(frameTimestampsMs) { frameTimestampsMs.clear() }
-            simulatorStartMs = SystemClock.elapsedRealtime()
-        }
-    }
-
     /**
      * Processes a camera RGBA frame through MediaPipe Pose Landmarker or ONNX RTMPose-m,
      * or runs the deterministic Kinematic Reference Twin when `BIOMECH_SIMULATOR` is selected.
      */
+    /**
+     * The thermal guard's frame skip, checked by the camera before it copies any pixels.
+     * A skipped frame costs nothing but closing the image.
+     */
+    fun shouldProcessNextCameraFrame(): Boolean {
+        val skip = dynamicFrameSkip
+        if (skip <= 1) return true
+        if (skipCounter.incrementAndGet() % skip == 0) return true
+        droppedFrames.incrementAndGet()
+        return false
+    }
+
+    /**
+     * Runs one frame: [cameraFrame] through the active model, or the reference twin when it is null
+     * or no model is ready.
+     */
     fun processFrame(
-        rgbaPixels: IntArray?,
-        width: Int,
-        height: Int,
+        cameraFrame: Bitmap?,
         captureTimestampMs: Long
     ): Pair<PoseFrame, PerformanceTelemetry>? {
         val seq = frameCounter.incrementAndGet()
-        if (dynamicFrameSkip > 1 && seq % dynamicFrameSkip != 0) {
-            droppedFrames++
-            return null
-        }
 
         // Non-blocking lock acquisition: if a model swap is actively tearing down / loading JNI weights,
         // drop this single camera frame cleanly instead of blocking CameraX or racing native session.close().
         if (!engineLock.tryLock()) {
-            droppedFrames++
+            droppedFrames.incrementAndGet()
             return null
         }
 
@@ -163,16 +166,10 @@ class PosePipelineCoordinator(private val context: Context) {
             usedNeuralCamera = settingsSnap.modelChoice != PoseModelChoice.BIOMECH_SIMULATOR &&
                 engine != null &&
                 engine.isReady &&
-                rgbaPixels != null
+                cameraFrame != null
 
-            rawDetection = if (
-                settingsSnap.modelChoice != PoseModelChoice.BIOMECH_SIMULATOR &&
-                engine != null &&
-                engine.isReady &&
-                rgbaPixels != null
-            ) {
-                engine.estimateFromRgba(rgbaPixels, width, height, captureTimestampMs)
-                    ?: return null
+            rawDetection = if (usedNeuralCamera) {
+                engine!!.estimate(cameraFrame!!, captureTimestampMs) ?: return null
             } else {
                 val simSec = (nowElapsedMs - simulatorStartMs) / 1000f
                 BiomechanicalReferenceSimulator.generateFrame(
@@ -207,7 +204,7 @@ class PosePipelineCoordinator(private val context: Context) {
                 jointAngles = JointAngles(),
                 meanConfidence = 0f,
                 inferenceLatencyMs = rawDetection.inferenceLatencyMs,
-                source = poseSource(settingsSnap)
+                source = if (usedNeuralCamera) PoseSource.LIVE else PoseSource.TWIN
             )
             val telemetry = PerformanceTelemetry(
                 currentFps = fps,
@@ -215,7 +212,7 @@ class PosePipelineCoordinator(private val context: Context) {
                 inferenceMs = rawDetection.inferenceLatencyMs,
                 kinematicsMs = 0f,
                 totalPipelineMs = totalMs,
-                droppedFrames = droppedFrames,
+                droppedFrames = droppedFrames.get(),
                 frameSkipInterval = dynamicFrameSkip,
                 thermalStatusLabel = thermalStatusLabel,
                 thermalThrottleActive = thermalThrottleActive,
@@ -242,7 +239,9 @@ class PosePipelineCoordinator(private val context: Context) {
 
         val smoothed = smoother.smooth(worldAligned, captureTimestampMs)
         val angles = JointAngleCalculator.calculate(smoothed, effectiveCalibration)
-        val markers43 = if (settingsSnap.enable43MarkerAugmenter) {
+        // The 43 markers are drawn live only when the overlay shows them; exports rebuild them from the
+        // landmarks, so computing them for every frame only cost allocations.
+        val markers43 = if (settingsSnap.enable43MarkerAugmenter && settingsSnap.show43DenseMarkers) {
             OpenCapMarkerAugmenter43.augment(smoothed, effectiveCalibration)
         } else {
             emptyList()
@@ -265,7 +264,7 @@ class PosePipelineCoordinator(private val context: Context) {
             jointAngles = angles,
             meanConfidence = meanConf,
             inferenceLatencyMs = rawDetection.inferenceLatencyMs,
-            source = poseSource(settingsSnap)
+            source = if (usedNeuralCamera) PoseSource.LIVE else PoseSource.TWIN
         )
 
         val telemetry = PerformanceTelemetry(
@@ -274,7 +273,7 @@ class PosePipelineCoordinator(private val context: Context) {
             inferenceMs = rawDetection.inferenceLatencyMs,
             kinematicsMs = kinMs,
             totalPipelineMs = totalMs,
-            droppedFrames = droppedFrames,
+            droppedFrames = droppedFrames.get(),
             frameSkipInterval = dynamicFrameSkip,
             thermalStatusLabel = thermalStatusLabel,
             thermalThrottleActive = thermalThrottleActive,
@@ -286,8 +285,9 @@ class PosePipelineCoordinator(private val context: Context) {
         return poseFrame to telemetry
     }
 
-    private fun poseSource(settings: PipelineSettings): PoseSource =
-        if (settings.modelChoice == PoseModelChoice.BIOMECH_SIMULATOR) PoseSource.TWIN else PoseSource.LIVE
+    // A frame is LIVE only when a model measured a real camera image. The fallback twin (camera still
+    // starting, no permission, model not staged) is TWIN even when a camera model is selected, so it can
+    // never enter a take through the pre-roll.
 
     private fun computeRollingFps(nowMs: Long): Float {
         synchronized(frameTimestampsMs) {

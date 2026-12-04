@@ -57,6 +57,7 @@ import com.kineticcap.mocap.data.SessionRepository
 import com.kineticcap.mocap.data.sync.AccountSyncWorker
 import com.kineticcap.mocap.data.sync.CloudListenHandle
 import com.kineticcap.mocap.data.sync.FirebaseSyncGateway
+import com.kineticcap.mocap.data.sync.SyncRunner
 import com.kineticcap.mocap.data.sync.readableAuthError
 import com.kineticcap.mocap.lab.LabCatalog
 import com.kineticcap.mocap.lab.LabSensorHub
@@ -83,6 +84,7 @@ import com.kineticcap.mocap.multiview.TwoPhoneCoordinator
 import com.kineticcap.mocap.multiview.TwoPhoneRole
 import com.kineticcap.mocap.multiview.TwoPhoneStage
 import com.kineticcap.mocap.multiview.TwoPhoneUiState
+import com.kineticcap.mocap.ui.components.PoseViewport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -98,27 +100,46 @@ import java.lang.ref.WeakReference
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 
+/**
+ * Everything that changes at camera frame rate. Kept out of [MocapUiState] so a new frame redraws
+ * only the overlay and the live readouts, not every screen.
+ */
+data class LiveCaptureState(
+    val viewport: PoseViewport = PoseViewport(),
+    val telemetry: PerformanceTelemetry = PerformanceTelemetry(),
+    val recordingElapsedMs: Long = 0L,
+    val recordedFrameCount: Int = 0
+)
+
+/** The Lab tab's live instrument. Only the Lab screen collects it. */
+data class LabUiState(
+    val projectId: String? = null,
+    val lines: List<Pair<String, String>> = emptyList(),
+    val trace: List<Float> = emptyList(),
+    val x: Float = 0f,
+    val y: Float = 0f,
+    val z: Float = 0f,
+    val w: Float = 1f,
+    val missing: String? = null
+)
+
+/** Screen state that changes on user actions, not per frame. */
 data class MocapUiState(
     val settings: PipelineSettings = PipelineSettings(),
     val calibration: CalibrationProfile = CalibrationProfile(),
-    val liveFrame: PoseFrame? = null,
-    val liveFrameWidth: Int = 480,
-    val liveFrameHeight: Int = 640,
-    val isLiveMirrored: Boolean = false,
-    val telemetry: PerformanceTelemetry = PerformanceTelemetry(),
     val cameraPermissionGranted: Boolean = false,
     val cameraZoom: CameraZoom = CameraZoom(),
     val activePreset: SimulatedMovementPreset = SimulatedMovementPreset.DEEP_SQUAT,
     val isRecording: Boolean = false,
-    val recordingElapsedMs: Long = 0L,
-    val recordedFrameCount: Int = 0,
     val selectedActivityTag: String = "Deep Squat",
     val isCalibratingCountdown: Boolean = false,
     val calibrationCountdownSec: Int = 0,
+    /** Session headers (no frames). */
     val sessions: List<CaptureSession> = emptyList(),
+    /** The open session, with its frames. */
     val selectedSession: CaptureSession? = null,
-    val playbackFrameIndex: Int = 0,
     val isPlayingBack: Boolean = false,
     val isProcessingBackend: Boolean = false,
     val lastExportPreviewTitle: String? = null,
@@ -134,14 +155,6 @@ data class MocapUiState(
     val readySentence: String = "",
     val syncStatusLabel: String = "Sync is not set up. Recording stays on this phone.",
     val accountEmail: String? = null,
-    val labProjectId: String? = null,
-    val labLines: List<Pair<String, String>> = emptyList(),
-    val labTrace: List<Float> = emptyList(),
-    val labX: Float = 0f,
-    val labY: Float = 0f,
-    val labZ: Float = 0f,
-    val labW: Float = 1f,
-    val labMissing: String? = null,
     val twoPhone: TwoPhoneUiState = TwoPhoneUiState(),
     val navigateToDestinationSignal: UiDestination? = null
 )
@@ -155,9 +168,23 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(MocapUiState())
     val uiState: StateFlow<MocapUiState> = _uiState.asStateFlow()
 
+    private val _live = MutableStateFlow(LiveCaptureState())
+    val liveState: StateFlow<LiveCaptureState> = _live.asStateFlow()
+
+    private val _lab = MutableStateFlow(LabUiState())
+    val labState: StateFlow<LabUiState> = _lab.asStateFlow()
+
+    private val _playbackIndex = MutableStateFlow(0)
+    val playbackIndex: StateFlow<Int> = _playbackIndex.asStateFlow()
+
+    /** Serializes [publishProcessedFrame]; the camera thread and the twin ticker can both call it. */
+    private val frameLock = Any()
+
     private val recordedBuffer = ArrayList<PoseFrame>(1800)
     private val preRollRing = PreRollLandmarkRing(windowMs = 3_000L, maxFrames = 120)
     private var recordingStartElapsedMs = 0L
+    /** The model that measured the take, fixed when recording starts (switching models mid-take does not relabel it). */
+    private var recordingModelName = ""
     private var recordingStartGravity: Vec3 = Vec3(0f, -9.81f, 0f)
     private val rotationWindow = RotationWindow()
     private var peakWindowDeg = 0f
@@ -183,55 +210,74 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
 
     private var lastCameraFrameElapsedMs = 0L
     private val lastQrScanMs = AtomicLong(0L)
+    private var qrPixels = IntArray(0)
     private var boundPreviewViewRef: WeakReference<PreviewView>? = null
     private var boundLifecycleRef: WeakReference<LifecycleOwner>? = null
 
     private var simTickerJob: Job? = null
     private var playbackJob: Job? = null
     private var calibrationJob: Job? = null
+    private var settingsSaveJob: Job? = null
+    private var calibrationSaveJob: Job? = null
+    private var cloudRetryJob: Job? = null
     private var cloudListen: CloudListenHandle? = null
+    private var cloudRetryDelayMs = CLOUD_RETRY_MIN_MS
     private val labHub by lazy { LabSensorHub(appContext) }
+    private val labTrace = FloatArray(LAB_TRACE_SIZE)
+    private var labTraceCount = 0
+    private var labTraceHead = 0
+
+    /** Pose screens (Record, Setup) currently visible. Sensors and the twin ticker run only while > 0 or recording. */
+    private var visiblePoseScreens = 0
 
     private val twoPhoneCoordinator = TwoPhoneCoordinator(
         context = appContext,
         scope = viewModelScope,
+        // The coordinator calls back from its socket thread. Every callback moves to the main thread,
+        // so recording state and the hub's pending streams are only touched there.
         onSyncedRecordingStart = { trialId, role ->
-            beginTwoPhoneSyncedRecording(trialId, role)
+            viewModelScope.launch { beginTwoPhoneSyncedRecording(trialId, role) }
         },
         onRemoteStopRequested = {
-            if (_uiState.value.isRecording) {
-                finishAndSaveRecording(triggeredRemotely = true)
+            viewModelScope.launch {
+                if (_uiState.value.isRecording) finishAndSaveRecording(triggeredRemotely = true)
             }
         },
         onGuestKc2vReceivedOnHub = { trialId, guestStream ->
-            pendingGuestStream = guestStream
-            tryRunHubTriangulation(trialId)
+            viewModelScope.launch {
+                pendingGuestStream = guestStream
+                tryRunHubTriangulation(trialId)
+            }
         },
         onPeerDisconnectedDuringTrial = { errMsg ->
-            if (_uiState.value.isRecording) {
-                finishAndSaveRecording(triggeredRemotely = true)
+            viewModelScope.launch {
+                if (_uiState.value.isRecording) finishAndSaveRecording(triggeredRemotely = true)
+                _uiState.update { it.copy(statusBannerMessage = errMsg) }
             }
-            _uiState.update { it.copy(statusBannerMessage = errMsg) }
         }
     )
 
     private val sensorMonitor = DeviceSensorAndThermalMonitor(
         context = appContext,
+        // Sensor callbacks run on the monitor's background thread.
         onGravityUpdated = { gravityVec ->
             val (pitch, roll) = GravityAligner.computeTiltAnglesDeg(gravityVec)
-            val updatedCal = _uiState.value.calibration.copy(
-                gravityVectorCam = gravityVec,
-                cameraPitchDeg = pitch,
-                cameraRollDeg = roll
+            val current = _uiState.value.calibration
+            coordinator.updateCalibration(
+                current.copy(gravityVectorCam = gravityVec, cameraPitchDeg = pitch, cameraRollDeg = roll)
             )
-            coordinator.updateCalibration(updatedCal)
-            if (_uiState.value.isRecording) tally.noteTilt(roll, pitch)
-            _uiState.update { it.copy(calibration = updatedCal) }
+            if (_uiState.value.isRecording) synchronized(tally) { tally.noteTilt(roll, pitch) }
+            // The screen shows whole degrees; republishing every sensor sample redrew every screen.
+            if (abs(current.cameraPitchDeg - pitch) >= TILT_PUBLISH_DEG || abs(current.cameraRollDeg - roll) >= TILT_PUBLISH_DEG) {
+                _uiState.update {
+                    it.copy(calibration = it.calibration.copy(gravityVectorCam = gravityVec, cameraPitchDeg = pitch, cameraRollDeg = roll))
+                }
+            }
         },
         onThermalChanged = { label, level ->
             coordinator.updateThermalState(label, level)
             latestThrottle = level
-            if (_uiState.value.isRecording && level >= 2) tally.severe = true
+            if (_uiState.value.isRecording && level >= 2) synchronized(tally) { tally.severe = true }
             publishHeat()
         },
         onGyroSample = { tNs, x, y, z ->
@@ -244,12 +290,12 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
         },
         onHeadroom = { headroom ->
             latestHeadroom = headroom
-            if (_uiState.value.isRecording) tally.noteHeadroom(headroom)
+            if (_uiState.value.isRecording) synchronized(tally) { tally.noteHeadroom(headroom) }
             publishHeat()
         },
         onLux = { lux ->
             latestLux = lux
-            if (_uiState.value.isRecording) tally.noteLux(tooDark(lux))
+            if (_uiState.value.isRecording) synchronized(tally) { tally.noteLux(tooDark(lux)) }
             val sentence = tooDarkSentence(lux)
             if (sentence != _uiState.value.darkSentence) {
                 _uiState.update { it.copy(darkSentence = sentence) }
@@ -272,13 +318,18 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
             coordinator.updateCalibration(updatedCal)
             _uiState.update { it.copy(calibration = updatedCal) }
         },
-        onFrameAvailable = { rgba, w, h, tsMs, isMirrored ->
+        shouldAnalyze = { coordinator.shouldProcessNextCameraFrame() },
+        onFrameAvailable = { frame, tsMs, isMirrored ->
             lastCameraFrameElapsedMs = SystemClock.elapsedRealtime()
+            val w = frame.width
+            val h = frame.height
 
             // ZXing runs strictly while the Guest QR scan screen is open (`docs/triangulation_spec.md` §8)
             if (_uiState.value.twoPhone.isScanningQr && (tsMs - lastQrScanMs.get()) >= 110L) {
                 lastQrScanMs.set(tsMs)
-                val scannedTrialId = QrPairingHelper.decodeJoinTrialIdFromRgba(rgba, w, h)
+                if (qrPixels.size < w * h) qrPixels = IntArray(w * h)
+                frame.getPixels(qrPixels, 0, w, 0, 0, w, h)
+                val scannedTrialId = QrPairingHelper.decodeJoinTrialIdFromRgba(qrPixels, w, h)
                 if (scannedTrialId != null) {
                     viewModelScope.launch {
                         twoPhoneCoordinator.submitGuestJoinInput(scannedTrialId)
@@ -287,7 +338,7 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val neuralActive = coordinator.isNeuralEngineReady
-            val output = coordinator.processFrame(rgba, w, h, tsMs) ?: return@CameraPoseController
+            val output = coordinator.processFrame(frame, tsMs) ?: return@CameraPoseController
             val effectiveW = if (neuralActive) w else 480
             val effectiveH = if (neuralActive) h else 640
             val effectiveMirrored = neuralActive && isMirrored
@@ -296,7 +347,6 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     init {
-        sensorMonitor.start()
         if (!sensorMonitor.hasGyro) {
             _uiState.update { it.copy(cameraStillSentence = cameraStillSentence(0f, hasGyro = false, peakMoved = false)) }
         }
@@ -306,18 +356,25 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
+            // Refresh the sync line after every background drain.
+            SyncRunner.drains.collect { refreshSyncLabel() }
+        }
+        viewModelScope.launch {
             val loadedSettings = repository.loadSettings()
             val loadedCal = repository.loadCalibration()
-            val sessions = repository.loadAllSessions()
+            val sessions = repository.listSessions()
+            val firstSession = sessions.firstOrNull()?.let { repository.loadSession(it.id) }
             sensorMonitor.isFrontCameraActive = loadedSettings.useFrontCamera
+            val email = withContext(Dispatchers.IO) { FirebaseSyncGateway(appContext).email() }
+            val syncLabel = repository.syncStatusLabel()
             _uiState.update {
                 it.copy(
                     settings = loadedSettings,
                     calibration = loadedCal,
                     sessions = sessions,
-                    selectedSession = sessions.firstOrNull(),
-                    syncStatusLabel = repository.syncStatusLabel(),
-                    accountEmail = FirebaseSyncGateway(appContext).email()
+                    selectedSession = firstSession,
+                    syncStatusLabel = syncLabel,
+                    accountEmail = email
                 )
             }
             AccountSyncWorker.ensure(appContext)
@@ -325,10 +382,33 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
             withContext(Dispatchers.Default) {
                 coordinator.configure(loadedSettings, loadedCal)
             }
-            startFallbackOrTwinTicker()
+            updateSensing()
         }
     }
 
+    /**
+     * Record and Setup call this while they are on screen and started. Sensors and the reference-twin
+     * ticker run only then, or while a take is recording; never on Sessions, Lab, Settings or in the background.
+     */
+    fun setPoseScreenVisible(visible: Boolean) {
+        visiblePoseScreens = (visiblePoseScreens + if (visible) 1 else -1).coerceAtLeast(0)
+        updateSensing()
+    }
+
+    private fun updateSensing() {
+        val active = visiblePoseScreens > 0 || _uiState.value.isRecording
+        if (active) {
+            sensorMonitor.start()
+            if (simTickerJob?.isActive != true) startFallbackOrTwinTicker()
+        } else {
+            sensorMonitor.stop()
+            rotationWindow.clear()
+            simTickerJob?.cancel()
+            simTickerJob = null
+        }
+    }
+
+    /** Runs the reference twin while no camera frame arrived recently (twin chosen, no permission, camera starting). */
     private fun startFallbackOrTwinTicker() {
         simTickerJob?.cancel()
         simTickerJob = viewModelScope.launch(Dispatchers.Default) {
@@ -339,7 +419,7 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
                     (now - lastCameraFrameElapsedMs) < 450L
 
                 if (!cameraStreaming) {
-                    val result = coordinator.processFrame(null, 480, 640, now)
+                    val result = coordinator.processFrame(null, now)
                     if (result != null) {
                         publishProcessedFrame(result.first, result.second, 480, 640, isMirrored = false)
                     }
@@ -362,45 +442,34 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
         frameWidth: Int,
         frameHeight: Int,
         isMirrored: Boolean
-    ) {
+    ) = synchronized(frameLock) {
         var recElapsed = 0L
         var recCount = 0
-        var recording = _uiState.value.isRecording
-        if (recording && frame.source != PoseSource.TWIN && frame.landmarks.size >= 33) {
+        val recording = _uiState.value.isRecording
+        val hasBody = frame.landmarks.size >= 33
+        if (recording) {
             synchronized(recordedBuffer) {
-                recordedBuffer.add(frame)
+                if (frame.source != PoseSource.TWIN && hasBody) recordedBuffer.add(frame)
                 recCount = recordedBuffer.size
             }
             recElapsed = (SystemClock.elapsedRealtime() - recordingStartElapsedMs).coerceAtLeast(0L)
             if (timeLimitReached(recElapsed) && !timeLimitStopRequested) {
                 timeLimitStopRequested = true
-                finishAndSaveRecording(triggeredRemotely = false, timeLimitHit = true)
-                recording = false
-                recElapsed = 0L
-                recCount = 0
+                // Finish on the main thread, never on the camera thread.
+                viewModelScope.launch { finishAndSaveRecording(triggeredRemotely = false, timeLimitHit = true) }
             }
-        } else if (recording) {
-            synchronized(recordedBuffer) { recCount = recordedBuffer.size }
-            recElapsed = (SystemClock.elapsedRealtime() - recordingStartElapsedMs).coerceAtLeast(0L)
-            if (timeLimitReached(recElapsed) && !timeLimitStopRequested) {
-                timeLimitStopRequested = true
-                finishAndSaveRecording(triggeredRemotely = false, timeLimitHit = true)
-                recording = false
-                recElapsed = 0L
-                recCount = 0
-            }
-        } else if (frame.landmarks.size >= 33) {
+        } else if (hasBody && frame.source != PoseSource.TWIN) {
+            // Only real camera frames may be pulled into a take by the pre-roll.
             preRollRing.push(frame)
         }
 
-        var framing = _uiState.value.framingSentence
-        var head = _uiState.value.headSentence
-        val fpsLine = lowFrameRateSentence(telemetry.currentFps)
         val gapMs = if (lastPoseTimestampMs > 0L) frame.timestampMs - lastPoseTimestampMs else 0L
         lastPoseTimestampMs = frame.timestampMs
-        if (recording) tally.noteGap(gapMs)
-        var flags = bodyFrame(FloatArray(0), FloatArray(0), FloatArray(0))
-        if (frame.landmarks.size >= 33) {
+        val state = _uiState.value
+        var framing = state.framingSentence
+        var head = state.headSentence
+        var flags = EMPTY_BODY_FRAME
+        if (hasBody) {
             for (index in 0 until 33) {
                 val point = frame.landmarks[index]
                 frameX[index] = point.normX
@@ -410,42 +479,45 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
             val feetOut = feetOutOfView(frameX, frameY, frameC)
             val headOut = headOutOfView(frameX, frameY, frameC)
             flags = bodyFrame(frameX, frameY, frameC)
-            if (recording) tally.notePose(feetOut, headOut, flags)
-            val sentence = framingSentence(feetOut)
-            if (sentence != framing) framing = sentence
-            val headLine = headSentence(headOut)
-            if (headLine != head) head = headLine
+            if (recording) synchronized(tally) { tally.notePose(feetOut, headOut, flags) }
+            framing = framingSentence(feetOut)
+            head = headSentence(headOut)
         }
-        val cal = _uiState.value.calibration
+        if (recording) synchronized(tally) { tally.noteGap(gapMs) }
+        val fpsLine = lowFrameRateSentence(telemetry.currentFps)
+        val cal = state.calibration
         val moreBase = moreSentences(flags, cal.cameraRollDeg, cal.cameraPitchDeg, gapMs)
-        val more = if (cal.isCalibrated || moreBase.isEmpty()) {
-            if (cal.isCalibrated) moreBase else "Calibrate neutral."
-        } else {
-            "$moreBase Calibrate neutral."
+        val more = when {
+            cal.isCalibrated -> moreBase
+            moreBase.isEmpty() -> "Calibrate neutral."
+            else -> "$moreBase Calibrate neutral."
         }
-        val stillLine = _uiState.value.cameraStillSentence
         val clear = flags.personSeen && cal.isCalibrated && more.isEmpty() && framing.isEmpty() && head.isEmpty() &&
-            fpsLine.isEmpty() && _uiState.value.darkSentence.isEmpty() &&
-            _uiState.value.deviceHotSentence.isEmpty() && stillLine.startsWith("Camera still")
+            fpsLine.isEmpty() && state.darkSentence.isEmpty() &&
+            state.deviceHotSentence.isEmpty() && state.cameraStillSentence.startsWith("Camera still")
         val nowElapsed = SystemClock.elapsedRealtime()
         if (!clear) readySinceElapsedMs = 0L else if (readySinceElapsedMs == 0L) readySinceElapsedMs = nowElapsed
         val ready = readySentence(if (readySinceElapsedMs == 0L) 0L else nowElapsed - readySinceElapsedMs)
 
-        _uiState.update {
-            it.copy(
-                liveFrame = frame,
-                framingSentence = framing,
-                headSentence = head,
-                lowFpsSentence = fpsLine,
-                moreSentence = more,
-                readySentence = ready,
-                liveFrameWidth = frameWidth,
-                liveFrameHeight = frameHeight,
-                isLiveMirrored = isMirrored,
-                telemetry = telemetry,
-                recordingElapsedMs = if (recording) recElapsed else 0L,
-                recordedFrameCount = if (recording) recCount else 0
-            )
+        _live.value = LiveCaptureState(
+            viewport = PoseViewport(frame, frameWidth, frameHeight, isMirrored),
+            telemetry = telemetry,
+            recordingElapsedMs = if (recording) recElapsed else 0L,
+            recordedFrameCount = if (recording) recCount else 0
+        )
+        // Capture notes change a few times a second at most; screen state is touched only then.
+        if (framing != state.framingSentence || head != state.headSentence || fpsLine != state.lowFpsSentence ||
+            more != state.moreSentence || ready != state.readySentence
+        ) {
+            _uiState.update {
+                it.copy(
+                    framingSentence = framing,
+                    headSentence = head,
+                    lowFpsSentence = fpsLine,
+                    moreSentence = more,
+                    readySentence = ready
+                )
+            }
         }
     }
 
@@ -563,16 +635,6 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
         updateSettings(_uiState.value.settings.copy(themePreference = next))
     }
 
-    fun setThemePreference(pref: ThemePreference) {
-        if (_uiState.value.settings.themePreference == pref) return
-        updateSettings(_uiState.value.settings.copy(themePreference = pref))
-    }
-
-    fun setTutorialModeEnabled(enabled: Boolean) {
-        if (_uiState.value.settings.tutorialModeEnabled == enabled) return
-        updateSettings(_uiState.value.settings.copy(tutorialModeEnabled = enabled))
-    }
-
     fun selectModelChoice(choice: PoseModelChoice) {
         if (_uiState.value.settings.modelChoice == choice) return
         updateSettings(_uiState.value.settings.copy(modelChoice = choice))
@@ -619,7 +681,7 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
         activeTwoPhoneRole = TwoPhoneRole.NONE
         recordingStartGravity = _uiState.value.calibration.gravityVectorCam
         peakWindowDeg = 0f
-        tally.reset()
+        synchronized(tally) { tally.reset() }
         timeLimitStopRequested = false
         lastPoseTimestampMs = 0L
         readySinceElapsedMs = 0L
@@ -631,14 +693,9 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
         }
         lastPoseTimestampMs = preRoll.lastOrNull()?.timestampMs ?: 0L
         recordingStartElapsedMs = SystemClock.elapsedRealtime()
-        _uiState.update {
-            it.copy(
-                isRecording = true,
-                recordingElapsedMs = 0L,
-                recordedFrameCount = keep.size,
-                statusBannerMessage = null
-            )
-        }
+        recordingModelName = _uiState.value.settings.modelChoice.displayName
+        _uiState.update { it.copy(isRecording = true, statusBannerMessage = null) }
+        updateSensing()
     }
 
     private fun beginTwoPhoneSyncedRecording(trialId: String, role: TwoPhoneRole) {
@@ -648,7 +705,7 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
         pendingGuestStream = null
         recordingStartGravity = _uiState.value.calibration.gravityVectorCam
         peakWindowDeg = 0f
-        tally.reset()
+        synchronized(tally) { tally.reset() }
         timeLimitStopRequested = false
         lastPoseTimestampMs = 0L
         readySinceElapsedMs = 0L
@@ -658,17 +715,14 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
             recordedBuffer.addAll(preRoll)
         }
         recordingStartElapsedMs = SystemClock.elapsedRealtime()
-        _uiState.update {
-            it.copy(
-                isRecording = true,
-                recordingElapsedMs = 0L,
-                recordedFrameCount = preRoll.size,
-                statusBannerMessage = null
-            )
-        }
+        recordingModelName = _uiState.value.settings.modelChoice.displayName
+        _uiState.update { it.copy(isRecording = true, statusBannerMessage = null) }
+        updateSensing()
     }
 
+    /** Main thread only. Stops the take, then summarizes and saves it off the main thread. */
     private fun finishAndSaveRecording(triggeredRemotely: Boolean, timeLimitHit: Boolean = false) {
+        if (!_uiState.value.isRecording) return
         val captured: List<PoseFrame>
         synchronized(recordedBuffer) {
             captured = recordedBuffer.toList()
@@ -677,12 +731,14 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
         val stopGravity = _uiState.value.calibration.gravityVectorCam
         val durationMs = (SystemClock.elapsedRealtime() - recordingStartElapsedMs).coerceAtLeast(100L)
         val stateSnapshot = _uiState.value
+        val viewportSnapshot = _live.value.viewport
         val trialId = activeTwoPhoneTrialId
         val role = activeTwoPhoneRole
         activeTwoPhoneTrialId = null
         activeTwoPhoneRole = TwoPhoneRole.NONE
 
-        _uiState.update { it.copy(isRecording = false, recordingElapsedMs = 0L, recordedFrameCount = 0) }
+        _uiState.update { it.copy(isRecording = false) }
+        updateSensing()
 
         if (trialId != null && !triggeredRemotely) {
             twoPhoneCoordinator.notifyPeerStop()
@@ -703,62 +759,67 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
         )
         val camerasMoved = camerasMovedForSolve(gravityDrift, still)
         val rawFps = captured.size * 1000f / durationMs
-        val qcReasons = tally.reasons(
-            stillReasons = still.reasons,
-            rawFps = rawFps,
-            timeLimitHit = timeLimitHit,
-            neutralMissing = !stateSnapshot.calibration.isCalibrated
-        )
-        val fps = ((captured.size * 1000f) / durationMs).coerceIn(5f, 120f)
+        val qcReasons = synchronized(tally) {
+            tally.reasons(
+                stillReasons = still.reasons,
+                rawFps = rawFps,
+                timeLimitHit = timeLimitHit,
+                neutralMissing = !stateSnapshot.calibration.isCalibrated
+            )
+        }
+        val fps = rawFps.coerceIn(5f, 120f)
         val tag = stateSnapshot.selectedActivityTag
         val sessionNumber = stateSnapshot.sessions.size + 1
-        val modelDisplayName = stateSnapshot.settings.modelChoice.displayName
-        val monocularSession = CaptureSession(
-            id = UUID.randomUUID().toString(),
-            title = if (trialId != null) "$tag (${role.name.lowercase(Locale.US)} view)" else "$tag #$sessionNumber",
-            activityTag = tag,
-            createdAtEpochMs = System.currentTimeMillis(),
-            durationMs = durationMs,
-            fps = fps,
-            frameCount = captured.size,
-            modelName = modelDisplayName,
-            calibration = stateSnapshot.calibration,
-            summaryMetrics = JointAngleCalculator.summarizeSession(captured, fps),
-            frames = captured,
-            frameWidth = stateSnapshot.liveFrameWidth.coerceAtLeast(1),
-            frameHeight = stateSnapshot.liveFrameHeight.coerceAtLeast(1),
-            reconstruction = Reconstruction.Monocular,
-            trialId = trialId,
-            qcStatus = if (qcReasons.isEmpty()) "PASS" else "WARN",
-            qcReasons = qcReasons
-        )
+        val modelDisplayName = recordingModelName.ifEmpty { stateSnapshot.settings.modelChoice.displayName }
 
         viewModelScope.launch {
-            // Spec §1: Guest saves local monocular file without uploading a duplicate cloud skeleton
-            val enqueueCloud = role != TwoPhoneRole.GUEST
-            repository.saveSession(monocularSession, enqueueCloudSync = enqueueCloud)
-            val all = repository.loadAllSessions()
+            val monocularSession = withContext(Dispatchers.Default) {
+                CaptureSession(
+                    id = UUID.randomUUID().toString(),
+                    title = if (trialId != null) "$tag (${role.name.lowercase(Locale.US)} view)" else "$tag #$sessionNumber",
+                    activityTag = tag,
+                    createdAtEpochMs = System.currentTimeMillis(),
+                    durationMs = durationMs,
+                    fps = fps,
+                    frameCount = captured.size,
+                    modelName = modelDisplayName,
+                    calibration = stateSnapshot.calibration,
+                    summaryMetrics = JointAngleCalculator.summarizeSession(captured, fps),
+                    frames = captured,
+                    frameWidth = viewportSnapshot.frameWidth.coerceAtLeast(1),
+                    frameHeight = viewportSnapshot.frameHeight.coerceAtLeast(1),
+                    reconstruction = Reconstruction.Monocular,
+                    trialId = trialId,
+                    qcStatus = if (qcReasons.isEmpty()) "PASS" else "WARN",
+                    qcReasons = qcReasons
+                )
+            }
+            // Spec §1: the guest keeps its monocular take on this phone and does not upload a duplicate.
+            val saved = runCatching {
+                repository.saveSession(monocularSession, enqueueCloudSync = role != TwoPhoneRole.GUEST)
+            }.getOrElse { error ->
+                _uiState.update { it.copy(statusBannerMessage = "Could not save the take: ${error.localizedMessage ?: "write error"}") }
+                return@launch
+            }
+            val all = repository.listSessions()
             val syncLbl = repository.syncStatusLabel()
+            stopPlayback()
+            _playbackIndex.value = 0
             _uiState.update {
                 it.copy(
                     sessions = all,
-                    selectedSession = monocularSession,
-                    playbackFrameIndex = 0,
+                    selectedSession = saved,
                     syncStatusLabel = syncLbl,
                     statusBannerMessage = if (trialId == null) {
-                        val saved = String.format(Locale.US, "Session saved (%d frames at %.1f fps)", captured.size, fps)
+                        val savedLine = String.format(Locale.US, "Session saved (%d frames at %.1f fps)", captured.size, fps)
                         val lead = if (timeLimitHit) "Time limit reached, trial saved. " else ""
-                        if (qcReasons.isEmpty()) lead + saved else "$lead$saved. ${qcReasons.joinToString(". ")}."
+                        if (qcReasons.isEmpty()) lead + savedLine else "$lead$savedLine. ${qcReasons.joinToString(". ")}."
                     } else null
                 )
             }
 
             if (trialId != null) {
-                val streamGravity = if (camerasMoved) {
-                    Vec3(Float.NaN, Float.NaN, Float.NaN)
-                } else {
-                    recordingStartGravity
-                }
+                val streamGravity = if (camerasMoved) Vec3(Float.NaN, Float.NaN, Float.NaN) else recordingStartGravity
                 val localSoA = withContext(Dispatchers.Default) {
                     PoseStreamSoA.fromFrames(
                         frames = captured,
@@ -824,8 +885,15 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
 
             when (outcome) {
                 is MultiviewSolveOutcome.Success -> {
-                    repository.saveSession(outcome.session, enqueueCloudSync = true)
-                    val updatedSessions = repository.loadAllSessions()
+                    // A failed save must never crash the hub or lose the banner; the solve result stays on screen.
+                    val saved = runCatching { repository.saveSession(outcome.session, enqueueCloudSync = true) }
+                    if (saved.isFailure) {
+                        val msg = "Solved the 3D trial but could not save it: ${saved.exceptionOrNull()?.localizedMessage ?: "write error"}"
+                        twoPhoneCoordinator.markHubError(msg)
+                        _uiState.update { it.copy(statusBannerMessage = msg) }
+                        return@launch
+                    }
+                    val updatedSessions = repository.listSessions()
                     val syncLbl = repository.syncStatusLabel()
                     val msg = outcome.advisoryMessage ?: String.format(
                         Locale.US,
@@ -834,11 +902,12 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
                         outcome.lagFrames
                     )
                     twoPhoneCoordinator.markHubCompleted(msg)
+                    stopPlayback()
+                    _playbackIndex.value = 0
                     _uiState.update {
                         it.copy(
                             sessions = updatedSessions,
-                            selectedSession = outcome.session,
-                            playbackFrameIndex = 0,
+                            selectedSession = saved.getOrNull(),
                             syncStatusLabel = syncLbl,
                             statusBannerMessage = msg,
                             navigateToDestinationSignal = UiDestination.SESSIONS
@@ -863,7 +932,12 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
         )
         coordinator.updateCalibration(updated)
         _uiState.update { it.copy(calibration = updated) }
-        viewModelScope.launch { repository.saveCalibration(updated) }
+        // Sliders call this on every drag step; write the file once the value settles.
+        calibrationSaveJob?.cancel()
+        calibrationSaveJob = viewModelScope.launch {
+            delay(SAVE_DEBOUNCE_MS)
+            repository.saveCalibration(_uiState.value.calibration)
+        }
     }
 
     fun runGuidedNeutralCalibration() {
@@ -881,7 +955,7 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
 
             val collected = mutableListOf<List<LandmarkPoint>>()
             repeat(15) {
-                _uiState.value.liveFrame?.landmarks?.let { lms ->
+                _live.value.viewport.frame?.landmarks?.let { lms ->
                     if (lms.size == 33) collected.add(lms)
                 }
                 delay(35L)
@@ -892,7 +966,7 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
             val averagedLandmarks = if (collected.isNotEmpty()) {
                 averageLandmarkFrames(collected)
             } else {
-                _uiState.value.liveFrame?.landmarks.orEmpty()
+                _live.value.viewport.frame?.landmarks.orEmpty()
             }
 
             if (averagedLandmarks.size == 33) {
@@ -966,11 +1040,21 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
 
         val effectiveFront = if (_uiState.value.twoPhone.locksBackWidestZoom) false else newSettings.useFrontCamera
         sensorMonitor.isFrontCameraActive = effectiveFront
-        val calSnap = _uiState.value.calibration
         _uiState.update { it.copy(settings = newSettings) }
-        viewModelScope.launch(Dispatchers.Default) {
-            coordinator.configure(newSettings, calSnap)
-            repository.saveSettings(newSettings)
+        // Only fields the pose engine reads reconfigure it (that takes the engine lock and can reload a model).
+        if (prev.modelChoice != newSettings.modelChoice || prev.delegate != newSettings.delegate ||
+            prev.oneEuroMinCutoffHz != newSettings.oneEuroMinCutoffHz || prev.oneEuroBeta != newSettings.oneEuroBeta ||
+            prev.enableThermalGuard != newSettings.enableThermalGuard || prev.enable43MarkerAugmenter != newSettings.enable43MarkerAugmenter ||
+            prev.show43DenseMarkers != newSettings.show43DenseMarkers
+        ) {
+            val calSnap = _uiState.value.calibration
+            viewModelScope.launch(Dispatchers.Default) { coordinator.configure(newSettings, calSnap) }
+        }
+        // Sliders and text fields call this per step; persist and queue sync once the value settles.
+        settingsSaveJob?.cancel()
+        settingsSaveJob = viewModelScope.launch {
+            delay(SAVE_DEBOUNCE_MS)
+            repository.saveSettings(_uiState.value.settings)
             val syncLbl = repository.syncStatusLabel()
             _uiState.update { it.copy(syncStatusLabel = syncLbl) }
         }
@@ -1014,15 +1098,19 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Opens a session from the list: loads its frames from disk, then shows it. */
     fun selectSession(session: CaptureSession) {
         stopPlayback()
-        _uiState.update {
-            it.copy(
-                selectedSession = session,
-                playbackFrameIndex = 0,
-                lastExportPreviewTitle = null,
-                lastExportPreviewSnippet = null
-            )
+        viewModelScope.launch {
+            val full = repository.loadSession(session.id) ?: session
+            _playbackIndex.value = 0
+            _uiState.update {
+                it.copy(
+                    selectedSession = full,
+                    lastExportPreviewTitle = null,
+                    lastExportPreviewSnippet = null
+                )
+            }
         }
     }
 
@@ -1056,44 +1144,37 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
 
     fun playLab(projectId: String) {
         val project = LabCatalog.byId(projectId) ?: return
-        _uiState.update {
-            it.copy(
-                labProjectId = projectId,
-                labMissing = null,
-                labLines = emptyList(),
-                labTrace = emptyList(),
-                labX = 0f,
-                labY = 0f,
-                labZ = 0f,
-                labW = 1f
-            )
-        }
+        labTraceCount = 0
+        labTraceHead = 0
+        _lab.value = LabUiState(projectId = projectId)
         labHub.start(project) { reading ->
-            _uiState.update { state ->
-                if (state.labProjectId != project.id) {
-                    state
-                } else {
-                    val trace = if (reading.trace.isNaN()) state.labTrace else (state.labTrace + reading.trace).takeLast(96)
-                    state.copy(
-                        labLines = reading.lines,
-                        labMissing = reading.missing,
-                        labTrace = trace,
-                        labX = reading.x,
-                        labY = reading.y,
-                        labZ = reading.z,
-                        labW = reading.w
-                    )
-                }
-            }
+            if (_lab.value.projectId != project.id) return@start
+            if (!reading.trace.isNaN()) pushLabTrace(reading.trace)
+            _lab.value = LabUiState(
+                projectId = project.id,
+                lines = reading.lines,
+                trace = labTraceSnapshot(),
+                x = reading.x,
+                y = reading.y,
+                z = reading.z,
+                w = reading.w,
+                missing = reading.missing
+            )
         }
     }
 
+    /** Stops the Lab sensor. Called when the Lab screen leaves, the app stops, or the ViewModel is cleared. */
     fun stopLab() {
         labHub.stop()
-        _uiState.update {
-            it.copy(labProjectId = null, labLines = emptyList(), labTrace = emptyList(), labX = 0f, labY = 0f, labZ = 0f, labW = 1f, labMissing = null)
-        }
+        if (_lab.value.projectId != null) _lab.value = LabUiState()
     }
+
+    private fun pushLabTrace(value: Float) {
+        labTrace[(labTraceHead + labTraceCount) % LAB_TRACE_SIZE] = value
+        if (labTraceCount < LAB_TRACE_SIZE) labTraceCount++ else labTraceHead = (labTraceHead + 1) % LAB_TRACE_SIZE
+    }
+
+    private fun labTraceSnapshot(): List<Float> = List(labTraceCount) { labTrace[(labTraceHead + it) % LAB_TRACE_SIZE] }
 
     fun signInWithGoogle(activityContext: android.content.Context) {
         viewModelScope.launch {
@@ -1117,68 +1198,91 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { refreshSyncLabel() }
     }
 
+    /**
+     * Live cloud changes for the signed-in account. A listener error re-attaches with backoff instead of
+     * silently ending live sync.
+     */
     private fun watchCloud() {
+        cloudRetryJob?.cancel()
         cloudListen?.stop()
         cloudListen = null
         val gateway = FirebaseSyncGateway(appContext)
         val uid = gateway.uid() ?: return
-        cloudListen = gateway.listen(uid) { payloads, settings ->
-            viewModelScope.launch {
-                repository.applyCloudPayloads(uid, payloads, settings)
-                val reloadedSettings = repository.loadSettings()
-                _uiState.update { it.copy(settings = reloadedSettings) }
-                publishSessions()
+        cloudListen = gateway.listen(
+            uid = uid,
+            onChange = { payloads, settings ->
+                cloudRetryDelayMs = CLOUD_RETRY_MIN_MS
+                viewModelScope.launch {
+                    if (repository.applyCloudPayloads(uid, payloads, settings)) {
+                        if (settings != null) _uiState.update { it.copy(settings = repository.loadSettings()) }
+                        publishSessions()
+                    }
+                }
+            },
+            onError = {
+                viewModelScope.launch {
+                    cloudListen?.stop()
+                    cloudListen = null
+                    cloudRetryJob?.cancel()
+                    cloudRetryJob = viewModelScope.launch {
+                        delay(cloudRetryDelayMs)
+                        cloudRetryDelayMs = (cloudRetryDelayMs * 2).coerceAtMost(CLOUD_RETRY_MAX_MS)
+                        watchCloud()
+                    }
+                }
             }
-        }
+        )
     }
 
     private suspend fun syncSignedInAccount(gateway: FirebaseSyncGateway) {
         _uiState.update { it.copy(syncStatusLabel = "Syncing") }
         watchCloud()
-        val uid = gateway.uid()
-        if (uid != null && gateway.online()) {
-            val snap = gateway.pull(uid)
-            repository.applyCloudPayloads(uid, snap.sessionPayloads, snap.settingsPayload)
-        }
+        repository.pullCloud()
         repository.drainCloud(gateway.online())
         val reloadedSettings = repository.loadSettings()
         _uiState.update { it.copy(settings = reloadedSettings) }
         publishSessions()
     }
 
+    /**
+     * Reloads the session list (headers only). The open session keeps its frames; only its metadata
+     * is refreshed, and another session opens if this one was deleted elsewhere.
+     */
     private suspend fun publishSessions() {
-        val sessions = repository.loadAllSessions()
+        val sessions = repository.listSessions()
+        val syncLabel = repository.syncStatusLabel()
+        val email = withContext(Dispatchers.IO) { FirebaseSyncGateway(appContext).email() }
+        val current = _uiState.value.selectedSession
+        val selected = current?.let { open -> sessions.firstOrNull { it.id == open.id }?.copy(frames = open.frames) }
+            ?: sessions.firstOrNull()?.let { repository.loadSession(it.id) }
         _uiState.update { state ->
-            val selected = sessions.firstOrNull { it.id == state.selectedSession?.id } ?: sessions.firstOrNull()
             state.copy(
                 sessions = sessions,
                 selectedSession = selected,
-                syncStatusLabel = repository.syncStatusLabel(),
-                accountEmail = FirebaseSyncGateway(appContext).email()
+                syncStatusLabel = syncLabel,
+                accountEmail = email
             )
         }
     }
 
     private suspend fun refreshSyncLabel() {
-        _uiState.update {
-            it.copy(
-                syncStatusLabel = repository.syncStatusLabel(),
-                accountEmail = FirebaseSyncGateway(appContext).email()
-            )
-        }
+        val label = repository.syncStatusLabel()
+        val email = withContext(Dispatchers.IO) { FirebaseSyncGateway(appContext).email() }
+        _uiState.update { it.copy(syncStatusLabel = label, accountEmail = email) }
     }
 
     fun deleteSession(session: CaptureSession) {
         stopPlayback()
         viewModelScope.launch {
             repository.deleteSession(session.id)
-            val remaining = repository.loadAllSessions()
+            val remaining = repository.listSessions()
+            val next = remaining.firstOrNull()?.let { repository.loadSession(it.id) }
             val syncLbl = repository.syncStatusLabel()
+            _playbackIndex.value = 0
             _uiState.update {
                 it.copy(
                     sessions = remaining,
-                    selectedSession = remaining.firstOrNull(),
-                    playbackFrameIndex = 0,
+                    selectedSession = next,
                     syncStatusLabel = syncLbl
                 )
             }
@@ -1187,7 +1291,7 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
 
     fun scrubPlaybackFrame(index: Int) {
         val maxIdx = (_uiState.value.selectedSession?.frames?.size ?: 1) - 1
-        _uiState.update { it.copy(playbackFrameIndex = index.coerceIn(0, maxIdx.coerceAtLeast(0))) }
+        _playbackIndex.value = index.coerceIn(0, maxIdx.coerceAtLeast(0))
     }
 
     fun togglePlayback() {
@@ -1203,9 +1307,8 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
         playbackJob = viewModelScope.launch {
             val delayMs = (1000f / session.fps.coerceIn(10f, 60f)).toLong()
             while (isActive && _uiState.value.isPlayingBack) {
-                val cur = _uiState.value.playbackFrameIndex
-                val next = if (cur + 1 >= session.frames.size) 0 else cur + 1
-                _uiState.update { it.copy(playbackFrameIndex = next) }
+                val cur = _playbackIndex.value
+                _playbackIndex.value = if (cur + 1 >= session.frames.size) 0 else cur + 1
                 delay(delayMs)
             }
         }
@@ -1231,16 +1334,21 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
                     armatureConfig = armatureConfig
                 )
                 val heightCm = armatureConfig?.subjectHeightCm ?: session.calibration.subjectHeightCm
-                val snippet = if (format.isBinary) {
-                    "GLB v2.0 | ${file.length()} bytes | 18 joints | height=%.1f cm | %d frames @ %.1f fps".format(
-                        heightCm, session.frames.size, session.fps
-                    )
-                } else {
-                    file.useLines { lines -> lines.take(12).joinToString("\n") }
+                val (snippet, sizeBytes) = withContext(Dispatchers.IO) {
+                    val preview = if (format.isBinary) {
+                        String.format(
+                            Locale.US,
+                            "GLB v2.0 | %d bytes | 18 joints | height=%.1f cm | %d frames @ %.1f fps",
+                            file.length(), heightCm, session.frames.size, session.fps
+                        )
+                    } else {
+                        file.useLines { lines -> lines.take(12).joinToString("\n") }
+                    }
+                    preview to file.length()
                 }
                 _uiState.update {
                     it.copy(
-                        lastExportPreviewTitle = "${file.name} (${maxOf(1L, file.length() / 1024)} KB)",
+                        lastExportPreviewTitle = "${file.name} (${maxOf(1L, sizeBytes / 1024)} KB)",
                         lastExportPreviewSnippet = snippet,
                         statusBannerMessage = "${format.label} exported to ${file.name}"
                     )
@@ -1297,7 +1405,17 @@ class MocapViewModel(application: Application) : AndroidViewModel(application) {
         cloudListen = null
         twoPhoneCoordinator.teardownNetwork()
         sensorMonitor.stop()
+        labHub.stop()
         cameraController.stop()
         coordinator.close()
+    }
+
+    private companion object {
+        const val SAVE_DEBOUNCE_MS = 300L
+        const val TILT_PUBLISH_DEG = 0.1f
+        const val LAB_TRACE_SIZE = 96
+        const val CLOUD_RETRY_MIN_MS = 5_000L
+        const val CLOUD_RETRY_MAX_MS = 5 * 60_000L
+        val EMPTY_BODY_FRAME = bodyFrame(FloatArray(0), FloatArray(0), FloatArray(0))
     }
 }

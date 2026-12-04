@@ -7,7 +7,7 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.Build
 import android.os.Handler
-import android.os.Looper
+import android.os.HandlerThread
 import android.os.PowerManager
 import android.view.Surface
 import android.view.WindowManager
@@ -19,6 +19,9 @@ import com.kineticcap.mocap.domain.model.Vec3
  * 1) Hardware Gravity / Accelerometer sensor mapped into camera OpenSim coordinates
  *    (`+X` anterior, `+Y` up, `+Z` subject right) across Portrait & Landscape rotations
  * 2) Android `PowerManager` thermal status for automatic multi-minute session thermal protection
+ *
+ * Callbacks arrive on a background sensor thread, never the main thread. Run it only while a pose
+ * screen is visible or a take is recording: [start] and [stop] are cheap and idempotent.
  */
 class DeviceSensorAndThermalMonitor(
     context: Context,
@@ -34,31 +37,39 @@ class DeviceSensorAndThermalMonitor(
     private val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
     private val windowManager = appContext.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
     private var thermalListener: Any? = null
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private var sensorThread: HandlerThread? = null
+    private var sensorHandler: Handler? = null
     private var heatTask: Runnable? = null
 
     @Volatile
     var isFrontCameraActive: Boolean = false
 
-    @Volatile
-    var hasGyro: Boolean = false
-        private set
+    private val gyroSensor: Sensor? = sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+
+    val hasGyro: Boolean get() = gyroSensor != null
+
+    val isRunning: Boolean get() = sensorThread != null
 
     private var smoothedGravity = Vec3(0f, -9.81f, 0f)
 
+    @Synchronized
     fun start() {
+        if (sensorThread != null) return
+        val thread = HandlerThread("KineticCap-Sensors").apply { start() }
+        val handler = Handler(thread.looper)
+        sensorThread = thread
+        sensorHandler = handler
         val gravitySensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GRAVITY)
             ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         gravitySensor?.let {
-            sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
+            sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_UI, handler)
         }
-        val gyro = sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
-        hasGyro = gyro != null
-        gyro?.let {
-            sensorManager?.registerListener(this, it, 10_000)
+        // 50 Hz is enough to integrate a one-second rotation window; 100 Hz doubled the wakeups for nothing.
+        gyroSensor?.let {
+            sensorManager?.registerListener(this, it, GYRO_PERIOD_US, handler)
         }
         sensorManager?.getDefaultSensor(Sensor.TYPE_LIGHT)?.let {
-            sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
+            sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL, handler)
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && powerManager != null) {
@@ -77,17 +88,22 @@ class DeviceSensorAndThermalMonitor(
             override fun run() {
                 if (heatTask !== this) return
                 onHeadroom(readHeadroom())
-                mainHandler.postDelayed(this, HEAT_POLL_MS)
+                sensorHandler?.postDelayed(this, HEAT_POLL_MS)
             }
         }
         heatTask = task
-        mainHandler.post(task)
+        handler.post(task)
     }
 
+    @Synchronized
     fun stop() {
-        heatTask?.let { mainHandler.removeCallbacks(it) }
+        val thread = sensorThread ?: return
+        heatTask?.let { sensorHandler?.removeCallbacks(it) }
         heatTask = null
         sensorManager?.unregisterListener(this)
+        thread.quitSafely()
+        sensorThread = null
+        sensorHandler = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && powerManager != null) {
             (thermalListener as? PowerManager.OnThermalStatusChangedListener)?.let {
                 runCatching { powerManager?.removeThermalStatusListener(it) }
@@ -145,6 +161,7 @@ class DeviceSensorAndThermalMonitor(
 
     companion object {
         private const val HEAT_POLL_MS = 5_000L
+        private const val GYRO_PERIOD_US = 20_000
 
         fun mapThermalStatus(status: Int): Pair<String, Int> = when (status) {
             0 -> "Nominal" to 0 // THERMAL_STATUS_NONE

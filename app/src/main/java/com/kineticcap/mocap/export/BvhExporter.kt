@@ -195,7 +195,7 @@ object BvhExporter {
             for (ch in 0 until EXPECTED_CHANNEL_COUNT) {
                 if (ch > 0) sb.append(' ')
                 val v = smoothedChannels[ch][i].let { if (it.isFinite()) it else 0f }
-                sb.append(String.format(Locale.US, "%.3f", v))
+                sb.appendFixed(v, 3)
             }
             sb.append('\n')
         }

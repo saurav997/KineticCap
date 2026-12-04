@@ -51,6 +51,7 @@ import com.kineticcap.mocap.domain.model.Reconstruction
 import com.kineticcap.mocap.ui.MocapUiState
 import com.kineticcap.mocap.ui.components.KinematicsWaveformChart
 import com.kineticcap.mocap.ui.components.PoseGoniometerCanvas
+import com.kineticcap.mocap.ui.components.PoseViewport
 import com.kineticcap.mocap.ui.components.WaveformJointChannel
 import com.kineticcap.mocap.ui.theme.KineticTheme
 import com.kineticcap.mocap.ui.theme.TabularTelemetryStyle
@@ -59,6 +60,7 @@ import java.util.Locale
 @Composable
 fun SessionsAndExportScreen(
     uiState: MocapUiState,
+    playbackIndex: Int,
     onSelectSession: (CaptureSession) -> Unit,
     onDeleteSession: (CaptureSession) -> Unit,
     onTogglePlayback: () -> Unit,
@@ -148,7 +150,7 @@ fun SessionsAndExportScreen(
         }
 
         if (activeSession != null && activeSession.frames.isNotEmpty()) {
-            val safeIdx = uiState.playbackFrameIndex.coerceIn(0, activeSession.frames.size - 1)
+            val safeIdx = playbackIndex.coerceIn(0, activeSession.frames.size - 1)
             val currentFrame = activeSession.frames[safeIdx]
             val summary = activeSession.summaryMetrics
 
@@ -217,9 +219,13 @@ fun SessionsAndExportScreen(
                         .border(1.dp, c.hairline, RoundedCornerShape(14.dp))
                 ) {
                     PoseGoniometerCanvas(
-                        poseFrame = currentFrame,
-                        sourceWidth = activeSession.frameWidth.coerceAtLeast(1),
-                        sourceHeight = activeSession.frameHeight.coerceAtLeast(1),
+                        viewport = {
+                            PoseViewport(
+                                frame = currentFrame,
+                                frameWidth = activeSession.frameWidth.coerceAtLeast(1),
+                                frameHeight = activeSession.frameHeight.coerceAtLeast(1)
+                            )
+                        },
                         showGoniometerArcs = true,
                         show43Markers = false,
                         showBackdropGrid = true,

@@ -5,6 +5,8 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+val debugKeystoreFile: File = rootProject.file(".signing/debug.keystore")
+
 android {
     namespace = "com.kineticcap.mocap"
     compileSdk = 37
@@ -12,19 +14,23 @@ android {
     defaultConfig {
         applicationId = "com.kineticcap.mocap"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36
         versionCode = 1
         versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        vectorDrawables {
-            useSupportLibrary = true
+
+        // Phones and tablets only. Debug adds x86_64 below for emulators.
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
     }
 
     signingConfigs {
         getByName("debug") {
-            storeFile = layout.buildDirectory.file("generated-keystore/debug.keystore").get().asFile
+            // Outside build/: `gradlew clean` must not change the signing key (that breaks reinstalling
+            // over an existing install and invalidates the SHA-1 registered for Google sign-in).
+            storeFile = debugKeystoreFile
             storePassword = "android"
             keyAlias = "androiddebugkey"
             keyPassword = "android"
@@ -34,9 +40,13 @@ android {
     buildTypes {
         debug {
             signingConfig = signingConfigs.getByName("debug")
+            ndk {
+                abiFilters += "x86_64"
+            }
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -51,7 +61,6 @@ android {
 
     buildFeatures {
         compose = true
-        buildConfig = true
     }
 
     androidResources {
@@ -73,13 +82,17 @@ android {
     }
 }
 
+ksp {
+    // Room writes each schema version here, so every future migration can be tested against it.
+    arg("room.schemaLocation", "$projectDir/schemas")
+}
+
 dependencies {
     val cameraxVersion = "1.5.3"
 
     implementation(platform("androidx.compose:compose-bom:2026.09.00"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
-    implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.animation:animation")
     implementation("androidx.compose.material3:material3:1.5.0-rc01")
@@ -91,17 +104,12 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.0")
-    implementation("androidx.navigation:navigation-compose:2.10.2")
-    implementation("androidx.datastore:datastore-preferences:1.3.0")
 
     // Jetpack CameraX + Camera2Interop for low-latency pose analysis & lens intrinsic readout
     implementation("androidx.camera:camera-core:$cameraxVersion")
     implementation("androidx.camera:camera-camera2:$cameraxVersion")
     implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
     implementation("androidx.camera:camera-view:$cameraxVersion")
-
-    implementation("androidx.startup:startup-runtime:1.1.1")
-    implementation("androidx.lifecycle:lifecycle-process:2.11.0")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
@@ -114,7 +122,6 @@ dependencies {
     implementation(platform("com.google.firebase:firebase-bom:33.13.0"))
     implementation("com.google.firebase:firebase-auth")
     implementation("com.google.firebase:firebase-firestore")
-    implementation("com.google.firebase:firebase-storage")
     implementation("androidx.credentials:credentials:1.5.0")
     implementation("androidx.credentials:credentials-play-services-auth:1.5.0")
     implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
@@ -132,10 +139,7 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.hamcrest:hamcrest-core:1.3")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
-    testImplementation("androidx.room:room-testing:2.7.2")
-    testImplementation("androidx.sqlite:sqlite-bundled:2.5.2")
     testImplementation("org.robolectric:robolectric:4.14.1")
     testImplementation("androidx.test:core:1.6.1")
 
@@ -148,7 +152,7 @@ dependencies {
 }
 
 val ensureLocalDebugKeystore = tasks.register<Exec>("ensureLocalDebugKeystore") {
-    val keystoreFile = layout.buildDirectory.file("generated-keystore/debug.keystore").get().asFile
+    val keystoreFile = debugKeystoreFile
     onlyIf { !keystoreFile.exists() }
     doFirst {
         keystoreFile.parentFile.mkdirs()
@@ -173,41 +177,6 @@ val ensureLocalDebugKeystore = tasks.register<Exec>("ensureLocalDebugKeystore") 
 
 tasks.matching { it.name.contains("SigningDebug") || it.name == "packageDebug" }.configureEach {
     dependsOn(ensureLocalDebugKeystore)
-}
-
-fun compareSemVer(a: String, b: String): Int {
-    val pa = a.split('.', '-')
-    val pb = b.split('.', '-')
-    val len = maxOf(pa.size, pb.size)
-    for (i in 0 until len) {
-        val sa = pa.getOrElse(i) { "0" }
-        val sb = pb.getOrElse(i) { "0" }
-        val ia = sa.toIntOrNull()
-        val ib = sb.toIntOrNull()
-        val cmp = if (ia != null && ib != null) ia.compareTo(ib) else sa.compareTo(sb)
-        if (cmp != 0) return cmp
-    }
-    return 0
-}
-
-val localM2Root = rootProject.file(".gradle_home/local-m2")
-if (gradle.startParameter.isOffline && localM2Root.exists()) {
-    configurations.configureEach {
-        resolutionStrategy.eachDependency {
-            val gPath = requested.group.replace('.', '/')
-            val artDir = File(localM2Root, "$gPath/${requested.name}")
-            val reqVer = requested.version
-            if (artDir.isDirectory && (reqVer == null || !File(artDir, reqVer).isDirectory)) {
-                val best = artDir.listFiles { f -> f.isDirectory }
-                    ?.map { it.name }
-                    ?.sortedWith(::compareSemVer)
-                    ?.lastOrNull()
-                if (best != null) {
-                    useVersion(best)
-                }
-            }
-        }
-    }
 }
 
 if (file("google-services.json").exists()) {

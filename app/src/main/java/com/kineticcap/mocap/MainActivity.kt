@@ -45,7 +45,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -61,9 +61,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.kineticcap.mocap.domain.model.ThemePreference
+import com.kineticcap.mocap.lab.LabCatalog
 import com.kineticcap.mocap.multiview.CaptureRigMode
 import com.kineticcap.mocap.ui.MocapViewModel
 import com.kineticcap.mocap.ui.UiDestination
@@ -78,6 +82,8 @@ import com.kineticcap.mocap.ui.screens.SessionsAndExportScreen
 import com.kineticcap.mocap.ui.screens.SettingsScreen
 import com.kineticcap.mocap.ui.theme.KineticCapTheme
 import com.kineticcap.mocap.ui.theme.KineticTheme
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 private val DestinationIcons: Map<UiDestination, ImageVector> = mapOf(
     UiDestination.RECORD to Icons.Default.Videocam,
@@ -100,14 +106,16 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             val vm: MocapViewModel = viewModel()
-            val uiState by vm.uiState.collectAsStateWithLifecycle()
+            // The root reads only the theme, so screen state changes never recompose it.
+            val themeFlow = remember(vm) { vm.uiState.map { it.settings.themePreference }.distinctUntilChanged() }
+            val themePreference by themeFlow.collectAsStateWithLifecycle(vm.uiState.value.settings.themePreference)
             val systemDark = isSystemInDarkTheme()
-            val isDark = when (uiState.settings.themePreference) {
+            val isDark = when (themePreference) {
                 ThemePreference.DARK -> true
                 ThemePreference.LIGHT -> false
                 ThemePreference.SYSTEM -> systemDark
             }
-            SideEffect {
+            LaunchedEffect(isDark) {
                 if (isDark) {
                     enableEdgeToEdge(
                         statusBarStyle = SystemBarStyle.dark(0xFF12151B.toInt()),
@@ -120,7 +128,7 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
-            KineticCapTheme(themePreference = uiState.settings.themePreference) {
+            KineticCapTheme(themePreference = themePreference) {
                 KineticCapRootApp(viewModel = vm)
             }
         }
@@ -132,6 +140,9 @@ fun KineticCapRootApp(viewModel: MocapViewModel = viewModel()) {
     val c = KineticTheme.colors
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    // Frame-rate state stays a State object; only the overlay and live readouts read it.
+    val liveState = viewModel.liveState.collectAsStateWithLifecycle()
+    val live = remember(liveState) { { liveState.value } }
 
     val tutorialSeenInitially = remember {
         context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
@@ -228,10 +239,7 @@ fun KineticCapRootApp(viewModel: MocapViewModel = viewModel()) {
                         UiDestination.entries.forEach { dest ->
                             NavigationBarItem(
                                 selected = destination == dest,
-                                onClick = {
-                                    if (dest != UiDestination.LAB) viewModel.stopLab()
-                                    destination = dest
-                                },
+                                onClick = { destination = dest },
                                 icon = { Icon(DestinationIcons.getValue(dest), contentDescription = dest.label) },
                                 modifier = Modifier.testTag(dest.navTag),
                                 label = { Text(dest.label) },
@@ -263,10 +271,7 @@ fun KineticCapRootApp(viewModel: MocapViewModel = viewModel()) {
                         UiDestination.entries.forEach { dest ->
                             NavigationRailItem(
                                 selected = destination == dest,
-                                onClick = {
-                                    if (dest != UiDestination.LAB) viewModel.stopLab()
-                                    destination = dest
-                                },
+                                onClick = { destination = dest },
                                 icon = { Icon(DestinationIcons.getValue(dest), contentDescription = dest.label) },
                                 modifier = Modifier.testTag(dest.navTag),
                                 label = { Text(dest.label) },
@@ -293,8 +298,11 @@ fun KineticCapRootApp(viewModel: MocapViewModel = viewModel()) {
 
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         when (destination) {
-                            UiDestination.RECORD -> CaptureStudioScreen(
+                            UiDestination.RECORD -> {
+                                ReportPoseScreenVisible(viewModel::setPoseScreenVisible)
+                                CaptureStudioScreen(
                                 uiState = uiState,
+                                live = live,
                                 onRequestCameraPermission = { cameraPermLauncher.launch(Manifest.permission.CAMERA) },
                                 onBindPreviewView = { owner, pv -> viewModel.bindCameraPreview(owner, pv) },
                                 onStopCamera = { viewModel.stopCameraPreview(it) },
@@ -313,9 +321,13 @@ fun KineticCapRootApp(viewModel: MocapViewModel = viewModel()) {
                                 onOpenTutorial = { startInteractiveTour() },
                                 modifier = Modifier.testTag(UiDestination.RECORD.screenTag)
                             )
+                            }
 
-                            UiDestination.SETUP -> CalibrationScreen(
+                            UiDestination.SETUP -> {
+                                ReportPoseScreenVisible(viewModel::setPoseScreenVisible)
+                                CalibrationScreen(
                                 uiState = uiState,
+                                live = live,
                                 onRequestCameraPermission = { cameraPermLauncher.launch(Manifest.permission.CAMERA) },
                                 onBindPreviewView = { owner, pv -> viewModel.bindCameraPreview(owner, pv) },
                                 onStopCamera = { viewModel.stopCameraPreview(it) },
@@ -325,9 +337,11 @@ fun KineticCapRootApp(viewModel: MocapViewModel = viewModel()) {
                                 onOpenTutorial = { startInteractiveTour() },
                                 modifier = Modifier.testTag(UiDestination.SETUP.screenTag)
                             )
+                            }
 
                             UiDestination.SESSIONS -> SessionsAndExportScreen(
                                 uiState = uiState,
+                                playbackIndex = viewModel.playbackIndex.collectAsStateWithLifecycle().value,
                                 onSelectSession = { viewModel.selectSession(it) },
                                 onDeleteSession = { viewModel.deleteSession(it) },
                                 onTogglePlayback = { viewModel.togglePlayback() },
@@ -349,20 +363,23 @@ fun KineticCapRootApp(viewModel: MocapViewModel = viewModel()) {
                                 modifier = Modifier.testTag(UiDestination.SESSIONS.screenTag)
                             )
 
-                            UiDestination.LAB -> LabScreen(
-                                projects = com.kineticcap.mocap.lab.LabCatalog.builtIn,
-                                selectedId = uiState.labProjectId,
-                                lines = uiState.labLines,
-                                trace = uiState.labTrace,
-                                sampleX = uiState.labX,
-                                sampleY = uiState.labY,
-                                sampleZ = uiState.labZ,
-                                sampleW = uiState.labW,
-                                missing = uiState.labMissing,
+                            UiDestination.LAB -> {
+                                val lab by viewModel.labState.collectAsStateWithLifecycle()
+                                LabScreen(
+                                projects = LabCatalog.builtIn,
+                                selectedId = lab.projectId,
+                                lines = lab.lines,
+                                trace = lab.trace,
+                                sampleX = lab.x,
+                                sampleY = lab.y,
+                                sampleZ = lab.z,
+                                sampleW = lab.w,
+                                missing = lab.missing,
                                 onPlay = { viewModel.playLab(it) },
                                 onStop = { viewModel.stopLab() },
                                 modifier = Modifier.testTag(UiDestination.LAB.screenTag)
-                            )
+                                )
+                            }
 
                             UiDestination.SETTINGS -> SettingsScreen(
                                 uiState = uiState,
@@ -421,6 +438,36 @@ fun KineticCapRootApp(viewModel: MocapViewModel = viewModel()) {
 
         if (showOpening) {
             OpeningRing(onFinished = { showOpening = false })
+        }
+    }
+}
+
+/**
+ * Tells the ViewModel while a pose screen (Record, Setup) is on screen and started, so sensors and the
+ * reference twin run only then. Leaving the screen or backgrounding the app reports it gone.
+ */
+@Composable
+private fun ReportPoseScreenVisible(onVisibleChange: (Boolean) -> Unit) {
+    val owner = LocalLifecycleOwner.current
+    DisposableEffect(owner) {
+        var visible = false
+        fun report(now: Boolean) {
+            if (now != visible) {
+                visible = now
+                onVisibleChange(now)
+            }
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> report(true)
+                Lifecycle.Event.ON_STOP -> report(false)
+                else -> Unit
+            }
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+            report(false)
         }
     }
 }

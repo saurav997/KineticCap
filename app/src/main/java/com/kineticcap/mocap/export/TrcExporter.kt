@@ -85,20 +85,13 @@ object TrcExporter {
             val rawTimeSec = (frames[fIdx].timestampMs - t0Ms) / 1000.0
             val timeSec = if (fIdx > 0 && rawTimeSec <= 0.0) fIdx / fps.toDouble() else rawTimeSec.coerceAtLeast(0.0)
 
-            sb.append(frameNumber).append('\t')
-            sb.append(String.format(Locale.US, "%.5f", timeSec))
+            sb.append(frameNumber).append('\t').appendFixed(timeSec, 5)
 
-            val markers = markerFrames[fIdx]
-            for (m in markers) {
-                val sx = if (m.x.isFinite()) m.x else 0f
-                val sy = if (m.y.isFinite()) m.y else 0f
-                val sz = if (m.z.isFinite()) m.z else 0f
-                sb.append('\t')
-                    .append(String.format(Locale.US, "%.5f", sx))
-                    .append('\t')
-                    .append(String.format(Locale.US, "%.5f", sy))
-                    .append('\t')
-                    .append(String.format(Locale.US, "%.5f", sz))
+            // A marker the solver rejected stays NaN, which OpenSim reads as missing (not the origin).
+            for (m in markerFrames[fIdx]) {
+                sb.append('\t').appendFixed(m.x, 5)
+                    .append('\t').appendFixed(m.y, 5)
+                    .append('\t').appendFixed(m.z, 5)
             }
             sb.append('\n')
         }

@@ -72,9 +72,6 @@ interface AccountDao {
     @Query("SELECT * FROM sync_sessions WHERE id = :id")
     suspend fun session(id: String): SessionRow?
 
-    @Query("SELECT * FROM sync_sessions ORDER BY createdAtEpochMs DESC")
-    suspend fun allSessions(): List<SessionRow>
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSettings(row: SettingsRow)
 
@@ -85,17 +82,17 @@ interface AccountDao {
     suspend fun enqueue(row: OutboxRow)
 
     @Query(
-        "SELECT * FROM sync_outbox WHERE nextAttemptAtEpochMs <= :now AND " +
-            "(ownerUid = :owner OR (ownerUid = '' AND :owner = '')) " +
-            "ORDER BY enqueuedAtEpochMs ASC, id ASC"
+        "SELECT * FROM sync_outbox WHERE nextAttemptAtEpochMs <= :now AND ownerUid = :owner " +
+            "AND attemptCount < :maxAttempts ORDER BY enqueuedAtEpochMs ASC, id ASC"
     )
-    suspend fun pending(now: Long, owner: String): List<OutboxRow>
+    suspend fun pending(now: Long, owner: String, maxAttempts: Int): List<OutboxRow>
 
-    @Query("SELECT COUNT(*) FROM sync_outbox")
-    suspend fun outboxCount(): Int
+    @Query("SELECT COUNT(*) FROM sync_outbox WHERE ownerUid = :owner AND attemptCount < :maxAttempts")
+    suspend fun pendingCount(owner: String, maxAttempts: Int): Int
 
-    @Query("DELETE FROM sync_outbox WHERE id = :id")
-    suspend fun remove(id: String)
+    /** Compare-and-delete: a row replaced during the send keeps its new payload. */
+    @Query("DELETE FROM sync_outbox WHERE id = :id AND payloadJson = :sentPayload")
+    suspend fun removeIfUnchanged(id: String, sentPayload: String)
 
     @Query("UPDATE sync_outbox SET attemptCount = :attemptCount, nextAttemptAtEpochMs = :nextAt WHERE id = :id")
     suspend fun reschedule(id: String, attemptCount: Int, nextAt: Long)
@@ -104,7 +101,7 @@ interface AccountDao {
 @Database(
     entities = [SessionRow::class, SettingsRow::class, OwnerRow::class, OutboxRow::class],
     version = 4,
-    exportSchema = false
+    exportSchema = true
 )
 abstract class KineticDatabase : RoomDatabase() {
     abstract fun accountDao(): AccountDao
@@ -119,7 +116,9 @@ abstract class KineticDatabase : RoomDatabase() {
                     KineticDatabase::class.java,
                     "kinetic_account.db"
                 ).addMigrations(MIGRATION_2_3, MIGRATION_3_4)
-                    .fallbackToDestructiveMigration(dropAllTables = true)
+                    // Only the first public schema has no migration. Every later version must ship one,
+                    // because a destructive fallback would drop the upload queue.
+                    .fallbackToDestructiveMigrationFrom(true, 1)
                     .build().also { instance = it }
             }
         }
@@ -158,8 +157,6 @@ class RoomAccountStore(private val dao: AccountDao) : AccountStore {
 
     override suspend fun session(id: String): SessionSyncRecord? = dao.session(id)?.toRecord()
 
-    override suspend fun allSessions(): List<SessionSyncRecord> = dao.allSessions().map { it.toRecord() }
-
     override suspend fun upsertSettings(record: SettingsSyncRecord) {
         dao.upsertSettings(SettingsRow(settingsJson = record.settingsJson, updatedAtEpochMs = record.updatedAtEpochMs))
     }
@@ -184,11 +181,13 @@ class RoomAccountStore(private val dao: AccountDao) : AccountStore {
         )
     }
 
-    override suspend fun pending(nowEpochMs: Long): List<OutboxEntry> =
-        dao.pending(nowEpochMs, ownerUid()).map { it.toEntry() }
+    override suspend fun pending(nowEpochMs: Long, maxAttempts: Int): List<OutboxEntry> =
+        dao.pending(nowEpochMs, ownerUid(), maxAttempts).map { it.toEntry() }
 
-    override suspend fun removeOutbox(id: String) {
-        dao.remove(id)
+    override suspend fun pendingCount(maxAttempts: Int): Int = dao.pendingCount(ownerUid(), maxAttempts)
+
+    override suspend fun removeOutboxIfUnchanged(id: String, sentPayloadJson: String) {
+        dao.removeIfUnchanged(id, sentPayloadJson)
     }
 
     override suspend fun reschedule(id: String, attemptCount: Int, nextAttemptAtEpochMs: Long) {

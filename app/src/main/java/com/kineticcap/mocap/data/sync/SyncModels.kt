@@ -1,7 +1,7 @@
 package com.kineticcap.mocap.data.sync
 
+import com.kineticcap.mocap.data.AppJson
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 
 /**
  * Plain session fields stored in the cloud. A future iOS client can read this
@@ -33,7 +33,7 @@ fun reasonsFromText(text: String): List<String> = text.split('\n').filter { it.i
 
 /** Top-level Firestore fields beside the payload. Older documents stay readable. */
 fun sessionCloudExtras(payloadJson: String): Map<String, Any> {
-    val record = Json { ignoreUnknownKeys = true }.decodeFromString<SessionSyncRecord>(payloadJson)
+    val record = AppJson.wire.decodeFromString<SessionSyncRecord>(payloadJson)
     return mapOf("qcStatus" to record.qcStatus, "qcReasons" to record.qcReasons)
 }
 

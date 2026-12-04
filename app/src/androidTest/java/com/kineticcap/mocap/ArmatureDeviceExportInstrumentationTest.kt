@@ -19,7 +19,9 @@ class ArmatureDeviceExportInstrumentationTest {
     fun exportsGlbBvhAndRigJsonAtConfirmedHeight() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val repo = SessionRepository(context)
-        val session = repo.loadAllSessions().first()
+        val session = repo.listSessions().firstNotNullOf { header ->
+            repo.loadSession(header.id)?.takeIf { it.frames.isNotEmpty() }
+        }
         val config = ArmatureExportConfig(subjectHeightCm = 182f)
         val dir = File(context.filesDir, "exports").apply { mkdirs() }
         val names = listOf(

@@ -2,7 +2,6 @@ package com.kineticcap.mocap.export
 
 import com.kineticcap.mocap.biomechanics.ButterworthFilter
 import com.kineticcap.mocap.domain.model.CaptureSession
-import java.util.Locale
 
 /**
  * Exports clinical tabular `.csv` kinematics time-series (ISB joint angles, dynamic valgus,
@@ -96,10 +95,10 @@ object CsvExporter {
         for (i in 0 until nRows) {
             val rawTimeSec = (frames[i].timestampMs - t0Ms) / 1000.0
             val timeSec = if (i > 0 && rawTimeSec <= 0.0) i / fps.toDouble() else rawTimeSec.coerceAtLeast(0.0)
-            sb.append(i + 1).append(',').append(String.format(Locale.US, "%.5f", timeSec))
+            sb.append(i + 1).append(',').appendFixed(timeSec, 5)
             for (ch in 0 until dataColCount) {
                 val v = cols[ch][i].let { if (it.isFinite()) it else 0f }
-                sb.append(',').append(String.format(Locale.US, "%.4f", v))
+                sb.append(',').appendFixed(v, 4)
             }
             sb.append('\n')
         }

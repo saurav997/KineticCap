@@ -35,6 +35,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.kineticcap.mocap.domain.model.PoseModelChoice
+import com.kineticcap.mocap.ui.LiveCaptureState
 import com.kineticcap.mocap.ui.MocapUiState
 import com.kineticcap.mocap.ui.components.PoseGoniometerCanvas
 import com.kineticcap.mocap.ui.components.rememberMocapPreview
@@ -47,6 +48,7 @@ import kotlin.math.abs
 @Composable
 fun CalibrationScreen(
     uiState: MocapUiState,
+    live: () -> LiveCaptureState,
     onRequestCameraPermission: () -> Unit,
     onBindPreviewView: (LifecycleOwner, PreviewView) -> Unit,
     onStopCamera: (PreviewView) -> Unit,
@@ -248,13 +250,10 @@ fun CalibrationScreen(
                 }
 
                 PoseGoniometerCanvas(
-                    poseFrame = uiState.liveFrame,
-                    sourceWidth = uiState.liveFrameWidth,
-                    sourceHeight = uiState.liveFrameHeight,
+                    viewport = { live().viewport },
                     showGoniometerArcs = true,
-                    show43Markers = true,
+                    show43Markers = uiState.settings.show43DenseMarkers,
                     showBackdropGrid = !useCameraFeed,
-                    mirrorHorizontally = uiState.isLiveMirrored,
                     modifier = Modifier.fillMaxSize()
                 )
 
